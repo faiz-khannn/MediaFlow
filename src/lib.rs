@@ -1,0 +1,222 @@
+//! Parsing, library matching and planning. Nothing here writes to disk.
+use std::{fs, io, path::{Path, PathBuf}};
+
+const VIDEO: &[&str] = &["mkv","mp4","avi","mov","wmv","m4v","ts","mpg","mpeg","webm"];
+const SUBS: &[&str] = &["srt","ass","ssa","sub","idx","vtt"];
+const TEMP: &[&str] = &["part","crdownload","tmp","download"];
+const ARCHIVE: &[&str] = &["zip","rar","7z"];
+
+#[derive(Debug, PartialEq)]
+pub enum Kind {
+    Movie { year: u16 },
+    Episode { season: Option<u32>, episode: u32 },
+    Unknown,
+}
+
+#[derive(Debug)]
+pub struct Media { pub title: String, pub year: Option<u16>, pub kind: Kind }
+
+#[derive(Debug, PartialEq)]
+pub enum Plan { Move(PathBuf), Review(String), Ignore }
+
+pub struct Libraries { pub movies: PathBuf, pub turkish: PathBuf, pub other: PathBuf }
+
+fn ext(p: &Path) -> String {
+    p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase()
+}
+fn num(s: &str, max_len: usize) -> Option<u32> {
+    if s.is_empty() || s.len() > max_len || !s.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    s.parse().ok()
+}
+fn year(s: &str) -> Option<u16> {
+    if s.len() != 4 { return None; }
+    num(s, 4).filter(|y| (1900..=2099).contains(y)).map(|y| y as u16)
+}
+fn tokens(s: &str) -> Vec<&str> {
+    s.split(|c: char| " ._-()[]".contains(c)).filter(|t| !t.is_empty()).collect()
+}
+pub fn normalize(s: &str) -> String {
+    tokens(s).join(" ").to_lowercase()
+}
+
+/// Returns (season, episode, is_multi_episode) for a marker starting at t[i].
+fn marker(t: &[String], i: usize) -> Option<(Option<u32>, u32, bool)> {
+    let w = t[i].as_str();
+    let next = |k: usize| t.get(i + k).map(String::as_str).unwrap_or("");
+    if let Some((s, e)) = w.strip_prefix('s').and_then(|r| r.split_once('e')) {
+        if let Some(s) = num(s, 2) {
+            let mut parts = e.split('e');
+            let first = num(parts.next()?, 3)?;
+            // "S01E01-E02" tokenizes as two tokens
+            let multi = parts.next().is_some() || next(1).strip_prefix('e').and_then(|n| num(n, 3)).is_some();
+            return Some((Some(s), first, multi));
+        }
+    }
+    if let Some((s, e)) = w.split_once('x') {
+        if let (Some(s), Some(e)) = (num(s, 2), num(e, 3)) {
+            if e < 200 { return Some((Some(s), e, false)); }
+        }
+    }
+    if w == "season" && next(2) == "episode" {
+        return Some((Some(num(next(1), 2)?), num(next(3), 3)?, false));
+    }
+    if w == "episode" { return Some((None, num(next(1), 3)?, false)); }
+    if let Some(e) = w.strip_prefix('e').and_then(|n| if n.len() >= 2 { num(n, 3) } else { None }) {
+        return Some((None, e, false));
+    }
+    None
+}
+
+pub fn parse(file_name: &str) -> Media {
+    let stem = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or(file_name);
+    let raw = tokens(stem);
+    let low: Vec<String> = raw.iter().map(|t| t.to_lowercase()).collect();
+    for i in 0..low.len() {
+        if let Some((season, episode, multi)) = marker(&low, i) {
+            let mut end = i;
+            let mut y = None;
+            if end > 1 { if let Some(v) = year(&low[end - 1]) { y = Some(v); end -= 1; } }
+            let kind = if multi { Kind::Unknown } else { Kind::Episode { season, episode } };
+            return Media { title: raw[..end].join(" "), year: y, kind };
+        }
+    }
+    // Last year-like token that is not the first word: "Blade Runner 2049 2017"
+    match (1..low.len()).rev().find_map(|i| year(&low[i]).map(|y| (i, y))) {
+        Some((i, y)) => Media { title: raw[..i].join(" "), year: Some(y), kind: Kind::Movie { year: y } },
+        None => Media { title: raw.join(" "), year: None, kind: Kind::Unknown },
+    }
+}
+
+/// Splits a folder name such as "Dark (2017)" into ("dark", Some(2017)).
+fn folder_key(name: &str) -> (String, Option<u16>) {
+    let mut t = tokens(name);
+    let y = if t.len() > 1 { t.last().and_then(|l| year(l)) } else { None };
+    if y.is_some() { t.pop(); }
+    (t.join(" ").to_lowercase(), y)
+}
+fn name_of(p: &Path) -> String {
+    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+fn entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    fs::read_dir(dir)?.map(|e| e.map(|e| e.path())).collect()
+}
+fn matches(root: &Path, title: &str, y: Option<u16>) -> io::Result<Vec<PathBuf>> {
+    let want = normalize(title);
+    Ok(entries(root)?.into_iter().filter(|p| {
+        let (k, fy) = folder_key(&name_of(p));
+        p.is_dir() && k == want && (y.is_none() || fy.is_none() || y == fy)
+    }).collect())
+}
+fn review(s: impl Into<String>) -> io::Result<Plan> { Ok(Plan::Review(s.into())) }
+
+/// Errors if a library cannot be read, so a missing drive never looks like an empty library.
+pub fn plan(file: &Path, libs: &Libraries) -> io::Result<Plan> { plan_with(file, libs, None) }
+
+/// `known` is the series folder the user confirmed earlier for this title.
+pub fn plan_with(file: &Path, libs: &Libraries, known: Option<&Path>) -> io::Result<Plan> {
+    let e = ext(file);
+    let e = e.as_str();
+    if TEMP.contains(&e) { return Ok(Plan::Ignore); }
+    if ARCHIVE.contains(&e) { return review("archive: extraction is not built yet"); }
+    let is_video = VIDEO.contains(&e);
+    if !is_video && !SUBS.contains(&e) { return review("unsupported file type"); }
+    let name = name_of(file);
+    let m = parse(&name);
+    if m.title.is_empty() { return review("no title in filename"); }
+    match m.kind {
+        Kind::Unknown => review("cannot identify (no year or episode number, or multi-episode)"),
+        Kind::Episode { season, episode } => {
+            let mut found = matches(&libs.turkish, &m.title, m.year)?;
+            found.extend(matches(&libs.other, &m.title, m.year)?);
+            if let Some(k) = known { found = vec![k.to_path_buf()]; }
+            if found.is_empty() { return review(format!("new series '{}': choose Turkish or other", m.title)); }
+            if found.len() > 1 { return review(format!("several series match: {found:?}")); }
+            let mut season_dirs = Vec::new();
+            for p in entries(&found[0])? {
+                let n = name_of(&p).to_lowercase();
+                let n = n.strip_prefix("season").or_else(|| n.strip_prefix('s'));
+                if let Some(s) = n.and_then(|n| num(n.trim(), 2)) { if p.is_dir() { season_dirs.push((s, p)); } }
+            }
+            // No season in the name: accept the series' only season folder, never a guess.
+            let season = match (season, season_dirs.as_slice()) {
+                (Some(s), _) => s,
+                (None, [(s, _)]) => *s,
+                _ => return review("season number missing, and the series does not have exactly one season folder"),
+            };
+            let mut dirs: Vec<PathBuf> = season_dirs.into_iter().filter(|(s, _)| *s == season).map(|(_, p)| p).collect();
+            if dirs.len() > 1 { return review("two folders for the same season"); }
+            let dir = dirs.pop().unwrap_or_else(|| found[0].join(format!("S{season:02}")));
+            let dest = dir.join(&name);
+            if dest.exists() { return review("duplicate: destination exists"); }
+            if is_video && dir.is_dir() {
+                // Loose files in the series root are checked too.
+                for p in entries(&dir)?.into_iter().chain(entries(&found[0])?) {
+                    if VIDEO.contains(&ext(&p).as_str())
+                        && matches!(parse(&name_of(&p)).kind, Kind::Episode { season: s, episode: n } if n == episode && s.map_or(true, |s| s == season)) {
+                        return review(format!("duplicate episode: {}", p.display()));
+                    }
+                }
+            }
+            Ok(Plan::Move(dest))
+        }
+        Kind::Movie { year } => {
+            for p in entries(&libs.movies)? {
+                let other = parse(&name_of(&p));
+                if is_video && p.is_file() && VIDEO.contains(&ext(&p).as_str())
+                    && other.year == Some(year) && normalize(&other.title) == normalize(&m.title) {
+                    return review(format!("duplicate movie: {}", p.display()));
+                }
+            }
+            let mut found = matches(&libs.movies, &m.title, Some(year))?;
+            if found.len() > 1 { return review(format!("several movie folders match: {found:?}")); }
+            let dir = found.pop().unwrap_or_else(|| libs.movies.join(format!("{} ({year})", m.title)));
+            if is_video && dir.is_dir() && entries(&dir)?.iter().any(|p| VIDEO.contains(&ext(p).as_str())) {
+                return review("duplicate or alternate release: folder already has a video");
+            }
+            let dest = dir.join(&name);
+            if dest.exists() { return review("duplicate: destination exists"); }
+            Ok(Plan::Move(dest))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsing() {
+        let ep = |n: &str| parse(n).kind;
+        assert_eq!(ep("NMD.S01E06.1080p.mkv"), Kind::Episode { season: Some(1), episode: 6 });
+        assert_eq!(ep("Series.2x05.mkv"), Kind::Episode { season: Some(2), episode: 5 });
+        assert_eq!(ep("Series.Season.01.Episode.05.mkv"), Kind::Episode { season: Some(1), episode: 5 });
+        assert_eq!(ep("Series.E05.mkv"), Kind::Episode { season: None, episode: 5 });
+        assert_eq!(ep("Series.S01E01-E02.mkv"), Kind::Unknown);
+        let m = parse("Blade.Runner.2049.2017.1080p.mkv");
+        assert_eq!((m.title.as_str(), m.year), ("Blade Runner 2049", Some(2017)));
+        assert_eq!(parse("Movie.2020.1920x1080.mkv").kind, Kind::Movie { year: 2020 });
+    }
+
+    #[test]
+    fn planning() {
+        let root = std::env::temp_dir().join(format!("mf-test-{}", std::process::id()));
+        let libs = Libraries { movies: root.join("mm"), turkish: root.join("tv"), other: root.join("mtv") };
+        for d in ["mm/Interstellar (2014)", "tv", "mtv/NMD/S01"] { fs::create_dir_all(root.join(d)).unwrap(); }
+        let go = |n: &str| plan(Path::new(n), &libs).unwrap();
+        assert_eq!(go("NMD.S01E06.mkv"), Plan::Move(libs.other.join("NMD/S01/NMD.S01E06.mkv")));
+        assert_eq!(go("NMD.S02E01.srt"), Plan::Move(libs.other.join("NMD/S02/NMD.S02E01.srt")));
+        assert_eq!(go("Interstellar.2014.mkv"), Plan::Move(libs.movies.join("Interstellar (2014)/Interstellar.2014.mkv")));
+        assert_eq!(go("New.Movie.2025.mkv"), Plan::Move(libs.movies.join("New Movie (2025)/New.Movie.2025.mkv")));
+        for n in ["BCV.S01E01.mkv", "BCV.zip"] { assert!(matches!(go(n), Plan::Review(_))); }
+        fs::write(libs.other.join("NMD/S01/NMD.1x06.mp4"), "").unwrap();
+        assert!(matches!(go("NMD.S01E06.mkv"), Plan::Review(_)));
+        assert_eq!(go("NMD_-_Episode_28.mp4"), Plan::Move(libs.other.join("NMD/S01/NMD_-_Episode_28.mp4")));
+        fs::write(libs.other.join("NMD/S01/NMD_-_Episode_27.mp4"), "").unwrap();
+        assert!(matches!(go("NMD.Episode.27.mkv"), Plan::Review(_)));
+        fs::create_dir(libs.other.join("NMD/S02")).unwrap();
+        assert!(matches!(go("NMD.E30.mkv"), Plan::Review(_)));
+        assert_eq!(go("x.mkv.part"), Plan::Ignore);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(plan(Path::new("NMD.S01E06.mkv"), &libs).is_err());
+    }
+}

@@ -166,6 +166,24 @@ impl App {
     }
 }
 
+/// Folders and waiting time saved by the window, or the defaults if none were saved.
+fn settings() -> io::Result<(PathBuf, Libraries, u64)> {
+    let file = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("MediaFlow").join("settings.txt"));
+    let text = match file.filter(|f| f.exists()) {
+        Some(f) => fs::read_to_string(f)?,
+        None => "F:\\Incoming\nF:\\Download here\\mm\nF:\\Download here\\tv\nF:\\Download here\\mtv\n60".into(),
+    };
+    match text.lines().collect::<Vec<_>>()[..] {
+        [i, m, t, o, w] if [i, m, t, o].iter().all(|p| !p.is_empty()) => Ok((
+            i.into(),
+            Libraries { movies: m.into(), turkish: t.into(), other: o.into() },
+            w.parse().map_err(|_| io::Error::other("settings.txt has a bad waiting time"))?,
+        )),
+        // Never fall back to other folders when the saved ones cannot be read.
+        _ => Err(io::Error::other("settings.txt is damaged: save the settings again")),
+    }
+}
+
 fn main() -> io::Result<()> {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     let watching = a.iter().any(|x| x == "--watch");
@@ -173,13 +191,9 @@ fn main() -> io::Result<()> {
     let undo = a.iter().any(|x| x == "--undo");
     a.retain(|x| x != "--apply" && x != "--undo" && x != "--watch");
     let dirs: Vec<PathBuf> = a.iter().map(PathBuf::from).collect();
-    let (incoming, libs) = match dirs.as_slice() {
-        [] => (PathBuf::from(r"F:\Incoming"), Libraries {
-            movies: r"F:\Download here\mm".into(),
-            turkish: r"F:\Download here\tv".into(),
-            other: r"F:\Download here\mtv".into(),
-        }),
-        [i, m, t, o] => (i.clone(), Libraries { movies: m.clone(), turkish: t.clone(), other: o.clone() }),
+    let (incoming, libs, saved_wait) = match dirs.as_slice() {
+        [] => settings()?,
+        [i, m, t, o] => (i.clone(), Libraries { movies: m.clone(), turkish: t.clone(), other: o.clone() }, 60),
         _ => {
             eprintln!("usage: mediaflow [--apply | --watch | --undo] [INCOMING MOVIES TURKISH OTHER]");
             std::process::exit(2);
@@ -202,7 +216,7 @@ fn main() -> io::Result<()> {
     let store = if apply || db.exists() { Some(store::Store::open(&db)?) } else { None };
     let mut app = App { libs, store, journal: runs.join(format!("{stamp}.tsv")), work, stamp, apply, auto: watching };
     if watching {
-        let wait = std::env::var("MEDIAFLOW_WAIT").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+        let wait = std::env::var("MEDIAFLOW_WAIT").ok().and_then(|s| s.parse().ok()).unwrap_or(saved_wait);
         let mut tracker = watch::Tracker::new(Duration::from_secs(wait));
         println!("Watching {} (Ctrl+C to stop). REVIEW items wait for --apply.", incoming.display());
         loop {

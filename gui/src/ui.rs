@@ -1,0 +1,229 @@
+//! Sidebar and screens.
+use super::{data::LABELS, Ask, Dashboard, Mode, Page};
+use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, FontWeight, Stateful, Window};
+
+const BG: u32 = 0x313338;
+const SIDE: u32 = 0x2b2d31;
+const DEEP: u32 = 0x1e1f22;
+const CARD: u32 = 0x2b2d31;
+const BLUE: u32 = 0x5865f2;
+const GREY: u32 = 0x4e5058;
+const CYAN: u32 = 0x949cf7;
+const MUTED: u32 = 0x949ba4;
+const HOVER: u32 = 0x35373c;
+const ACTIVE: u32 = 0x404249;
+const GREEN: u32 = 0x23a55a;
+const YELLOW: u32 = 0xf0b232;
+const RED: u32 = 0xda373c;
+
+type Cx<'a> = Context<'a, Dashboard>;
+
+fn button(id: &'static str, label: &'static str, color: u32, cx: &mut Cx, action: impl Fn(&mut Dashboard) + 'static) -> Stateful<Div> {
+    div().id(id).px_4().py_2().rounded_md().bg(rgb(color)).cursor_pointer().text_sm().font_weight(FontWeight::MEDIUM)
+        .hover(|s| s.opacity(0.85)).child(label)
+        .on_click(cx.listener(move |this, _, _, cx| { action(this); cx.notify(); }))
+}
+
+fn card(title: &'static str, value: String) -> Div {
+    div().flex().flex_col().p_4().gap_1().min_w(px(160.)).rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(DEEP))
+        .child(div().text_sm().text_color(rgb(MUTED)).child(title))
+        .child(div().text_2xl().font_weight(FontWeight::BOLD).child(value))
+}
+
+fn rows(lines: Vec<String>, empty: &'static str) -> Div {
+    let list = div().p_2().rounded_lg().bg(rgb(CARD)).text_sm();
+    if lines.is_empty() { return list.p_4().text_color(rgb(MUTED)).child(empty); }
+    list.children(lines.into_iter().map(|line| {
+        // The dot shows the outcome at a glance.
+        let dot = if line.starts_with("FAILED") { RED }
+            else if line.starts_with("REVIEW") || line.starts_with("WAITING") { YELLOW }
+            else if line == "MOVED" || line.starts_with("DONE") || line.contains("| moved |") { GREEN }
+            else { GREY };
+        div().flex().gap_3().items_center().px_2().py_2().rounded_md().hover(|s| s.bg(rgb(HOVER)))
+            .child(div().flex_shrink_0().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(dot)))
+            .child(div().flex_1().min_w_0().child(line))
+    }))
+}
+
+fn wrap() -> Div { div().flex().flex_wrap().gap_3().items_center() }
+
+impl Dashboard {
+    fn home(&self, cx: &mut Cx) -> Div {
+        let log = self.log.lock().unwrap();
+        let review = log.iter().filter(|l| l.starts_with("REVIEW")).count();
+        drop(log);
+        let lib = &self.library;
+        let watching = self.mode == Mode::Watch;
+        let episodes: usize = lib.series.iter().map(|s| s.episodes).sum();
+        let moved = self.history.iter().filter(|l| l.contains("| moved |")).count();
+        div().flex().flex_col().gap_4()
+            .child(wrap()
+                .child(button("h-watch", if watching { "Stop monitoring" } else { "Start monitoring" }, BLUE, cx, |this| this.toggle_watch()))
+                .child(div().text_color(rgb(MUTED)).child("Monitoring moves recognised files without asking.")))
+            .children(lib.problem.clone())
+            .child(wrap()
+                .child(card("Movies", lib.movies.to_string()))
+                .child(card("Series", lib.series.len().to_string()))
+                .child(card("Episodes", episodes.to_string()))
+                .child(card("Files organized", moved.to_string()))
+                .child(card("Waiting for review", review.to_string())))
+            .child("Recent activity")
+            .child(rows(self.history.iter().take(5).cloned().collect(), "Nothing has been moved yet."))
+    }
+
+    fn activity(&self, window: &mut Window, cx: &mut Cx) -> Div {
+        let (ask, question) = self.question();
+        let mut page = div().flex().flex_col().gap_4().child(
+            wrap()
+                .child(button("preview", "Preview", GREY, cx, |this| this.start(Mode::Preview)))
+                .child(button("review", "Review and move", BLUE, cx, |this| this.start(Mode::Review)))
+                .child(div().text_color(rgb(MUTED)).child("Both pause monitoring.")),
+        );
+        if ask != Ask::Nothing {
+            let row = match ask {
+                Ask::Category => wrap()
+                    .child(button("tr", "Turkish series", BLUE, cx, |this| this.answer("t")))
+                    .child(button("other", "Other series", BLUE, cx, |this| this.answer("o")))
+                    .child(button("skip", "Skip", GREY, cx, |this| this.answer(""))),
+                Ask::YesNo => wrap()
+                    .child(button("yes", "Yes", BLUE, cx, |this| this.answer("y")))
+                    .child(button("no", "No", GREY, cx, |this| this.answer("n"))),
+                _ => {
+                    window.focus(&self.focus);
+                    let shown = if ask == Ask::Password { "*".repeat(self.typed.chars().count()) } else { self.typed.clone() };
+                    wrap()
+                        .child(div().min_w(px(320.)).px_3().py_2().rounded_md().border_1().border_color(rgb(CYAN)).child(format!("{shown}|")))
+                        .child(button("ok", "OK (Enter)", BLUE, cx, |this| { let text = this.typed.clone(); this.answer(&text); }))
+                }
+            };
+            page = page.child(div().flex().flex_col().gap_2().p_4().rounded_lg().bg(rgb(0x1d2a3a)).child(question).child(row));
+        }
+        let lines = self.log.lock().unwrap().iter().rev().cloned().collect();
+        page.child(rows(lines, "No activity yet."))
+    }
+
+    fn history_page(&self, cx: &mut Cx) -> Div {
+        let undo = if self.confirm_undo {
+            button("undo", "Click again to undo", 0xb62324, cx, |this| { this.start(Mode::Undo); this.goto(Page::Activity); })
+        } else {
+            button("undo", "Undo last run", GREY, cx, |this| this.confirm_undo = true)
+        };
+        div().flex().flex_col().gap_4()
+            .child(wrap().child(undo).child(div().text_color(rgb(MUTED)).child("Undo also stops monitoring.")))
+            .child(rows(self.history.clone(), "No history yet."))
+    }
+
+    fn libraries(&self, cx: &mut Cx) -> Div {
+        let lib = &self.library;
+        let group = |turkish: bool| lib.series.iter().filter(|s| s.turkish == turkish)
+            .map(|s| format!("{}  ·  {} season folder(s), {} episode(s)", s.name, s.seasons, s.episodes))
+            .collect::<Vec<_>>();
+        div().flex().flex_col().gap_4()
+            .children(lib.problem.clone())
+            .child(wrap().child(card("Movies", lib.movies.to_string())))
+            .child("Turkish series")
+            .child(rows(group(true), "No series found."))
+            .child("Other series")
+            .child(rows(group(false), "No series found."))
+            .child("Remembered names (Forget makes MediaFlow ask again)")
+            .children(self.names.iter().enumerate().map(|(i, (name, folder))| {
+                wrap()
+                    .child(div().id(("forget", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().child("Forget")
+                        .on_click(cx.listener(move |this, _, _, cx| { this.forget(i); cx.notify(); })))
+                    .child(format!("{} -> {folder}", name.trim()))
+            }).collect::<Vec<_>>())
+    }
+
+    fn settings(&self, window: &mut Window, cx: &mut Cx) -> Div {
+        window.focus(&self.focus);
+        let mut form = div().flex().flex_col().gap_2();
+        for (i, value) in self.fields.iter().enumerate() {
+            let active = i == self.selected;
+            form = form.child(LABELS[i]).child(
+                div().id(("field", i)).px_3().py_2().rounded_md().bg(rgb(CARD)).border_1()
+                    .border_color(rgb(if active { CYAN } else { GREY }))
+                    // The API key is never drawn.
+                    .child({
+                        let shown = if i == 6 { "*".repeat(value.chars().count()) } else { value.clone() };
+                        if active { format!("{shown}|") } else { shown }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| { this.selected = i; cx.notify(); })),
+            );
+        }
+        let tray = if self.opts.tray { "System tray icon: ON" } else { "System tray icon: OFF" };
+        let notify = if self.opts.notify { "Notifications: ON" } else { "Notifications: OFF" };
+        let start = if self.autostart { "Start with Windows: ON" } else { "Start with Windows: OFF" };
+        let emby = self.emby_status.lock().unwrap().clone();
+        form.child(wrap()
+            .child(button("save", "Save folders", BLUE, cx, |this| this.save()))
+            .child(button("emby-save", "Save Emby", GREY, cx, |this| this.save_emby(false)))
+            .child(button("emby-test", "Test Emby connection", GREY, cx, |this| this.save_emby(true)))
+            .child(self.message.clone())
+            .child(emby))
+            .child(wrap().mt_4()
+                .child(button("t-tray", tray, GREY, cx, |this| this.toggle_tray()))
+                .child(button("t-notify", notify, GREY, cx, |this| this.toggle_notify()))
+                .child(button("t-start", start, GREY, cx, |this| this.toggle_autostart())))
+            .child(div().text_sm().text_color(rgb(MUTED)).child("Switches apply at once. Start with Windows opens in the tray and starts monitoring."))
+    }
+}
+
+impl Render for Dashboard {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let asking = self.question().0 != Ask::Nothing;
+        let mut side = div().flex().flex_col().gap_1().w(px(232.)).h_full().flex_shrink_0().bg(rgb(SIDE))
+            .child(div().h(px(48.)).flex().items_center().px_4().border_b_1().border_color(rgb(DEEP))
+                .font_weight(FontWeight::BOLD).child("MediaFlow"));
+        for (page, label, group) in [(Page::Home, "Home", "OVERVIEW"), (Page::Activity, "Activity", ""), (Page::History, "History", ""),
+            (Page::Libraries, "Libraries", "MEDIA"), (Page::Settings, "Settings", "APP")] {
+            if !group.is_empty() {
+                side = side.child(div().px_4().pt_4().pb_1().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(MUTED)).child(group));
+            }
+            let active = self.page == page;
+            let mut item = div().id(label).mx_2().px_2().py_1().flex().items_center().gap_2().rounded_md().cursor_pointer()
+                .text_color(rgb(if active { 0xffffff } else { MUTED }))
+                .hover(|s| s.bg(rgb(HOVER)))
+                .child(div().text_color(rgb(MUTED)).child("#"))
+                .child(div().flex_1().child(label))
+                .on_click(cx.listener(move |this, _, _, cx| { this.goto(page); cx.notify(); }));
+            if page == Page::Activity && asking {
+                item = item.child(div().px_2().rounded_full().bg(rgb(RED)).text_xs().text_color(rgb(0xffffff)).child("1"));
+            }
+            side = side.child(if active { item.bg(rgb(ACTIVE)) } else { item });
+        }
+        let watching = self.mode == Mode::Watch;
+        let status = match self.mode {
+            Mode::Off => "Monitoring off",
+            Mode::Watch => "Monitoring on",
+            Mode::Preview => "Previewing",
+            Mode::Review => "Reviewing",
+            Mode::Undo => "Undoing",
+        };
+        // Status panel pinned to the bottom of the sidebar.
+        side = side.child(div().flex_1()).child(
+            div().flex().items_center().gap_2().p_3().bg(rgb(0x232428))
+                .child(div().w(px(10.)).h(px(10.)).rounded_full().bg(rgb(if watching { GREEN } else { GREY })))
+                .child(div().flex_1().text_sm().child(status))
+                .child(button("side-watch", if watching { "Stop" } else { "Start" }, if watching { GREY } else { BLUE }, cx, |this| this.toggle_watch())),
+        );
+
+        let (title, body): (&'static str, AnyElement) = match self.page {
+            Page::Home => ("Home", self.home(cx).into_any_element()),
+            Page::Activity => ("Activity", self.activity(window, cx).into_any_element()),
+            Page::History => ("History", self.history_page(cx).into_any_element()),
+            Page::Libraries => ("Libraries", self.libraries(cx).into_any_element()),
+            Page::Settings => ("Settings", self.settings(window, cx).into_any_element()),
+        };
+
+        div()
+            .track_focus(&self.focus).on_key_down(cx.listener(Self::key))
+            .size_full().flex().bg(rgb(BG)).text_color(rgb(0xdbdee1)).font_family("Segoe UI")
+            .child(side)
+            .child(
+                div().flex_1().min_w_0().min_h_0().h_full().flex().flex_col()
+                    .child(div().h(px(48.)).flex_shrink_0().flex().items_center().px_6().border_b_1().border_color(rgb(DEEP))
+                        .font_weight(FontWeight::BOLD).child(title))
+                    .child(div().id(title).flex_1().min_h_0().overflow_y_scroll().p_6().child(body)),
+            )
+    }
+}

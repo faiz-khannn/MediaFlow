@@ -16,6 +16,14 @@ impl Store {
         self.0.query_row("SELECT folder FROM series_aliases WHERE alias = ?1", [alias], |r| r.get::<_, String>(0))
             .optional().map(|f| f.map(PathBuf::from)).map_err(io::Error::other)
     }
+    pub fn names(&self) -> io::Result<Vec<(String, String)>> {
+        let mut q = self.0.prepare("SELECT alias, folder FROM series_aliases ORDER BY alias").map_err(io::Error::other)?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(io::Error::other)?;
+        rows.collect::<Result<_, _>>().map_err(io::Error::other)
+    }
+    pub fn forget(&self, alias: &str) -> io::Result<()> {
+        self.0.execute("DELETE FROM series_aliases WHERE alias = ?1", [alias]).map(|_| ()).map_err(io::Error::other)
+    }
     pub fn remember(&self, alias: &str, folder: &Path) -> io::Result<()> {
         self.0.execute("INSERT OR REPLACE INTO series_aliases VALUES (?1, ?2)", [alias, &folder.to_string_lossy()])
             .map(|_| ()).map_err(io::Error::other)

@@ -1,0 +1,109 @@
+//! Saved settings, move history and a read-only look at the libraries.
+use std::{fs, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
+
+pub const LABELS: [&str; 7] = ["Incoming folder", "Movies folder", "Turkish series folder", "Other series folder", "Waiting time in seconds",
+    "Emby server address (optional), e.g. http://localhost:8096", "Emby API key"];
+const DEFAULTS: [&str; 5] = [r"F:\Incoming", r"F:\Download here\mm", r"F:\Download here\tv", r"F:\Download here\mtv", "60"];
+
+fn settings_file() -> PathBuf {
+    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("MediaFlow").join("settings.txt")
+}
+
+pub fn load_settings() -> Vec<String> {
+    let text = fs::read_to_string(settings_file()).unwrap_or_default();
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    if lines.len() == 5 { lines } else { DEFAULTS.iter().map(|s| s.to_string()).collect() }
+}
+
+pub fn save_settings(fields: &[String]) -> Result<(), String> {
+    let v: Vec<&str> = fields.iter().map(|f| f.trim().trim_matches('"')).collect();
+    for i in 0..4 {
+        if !Path::new(v[i]).is_absolute() || !Path::new(v[i]).is_dir() { return Err(format!("{}: folder not found", LABELS[i])); }
+        // Nested folders could make the watcher move files that are already in a library.
+        for j in 0..4 {
+            if i != j && Path::new(&v[i].to_lowercase()).starts_with(v[j].to_lowercase()) {
+                return Err(format!("{} must not be the same as or inside {}", LABELS[i], LABELS[j]));
+            }
+        }
+    }
+    if !v[4].parse::<u64>().map_or(false, |s| (60..=3600).contains(&s)) { return Err("Waiting time must be 60 to 3600".into()); }
+    let file = settings_file();
+    if let Some(dir) = file.parent() { fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    fs::write(&file, v.join("\n")).map_err(|e| e.to_string())
+}
+
+/// Appends to mediaflow.log, keeping one older file once it passes 1 MB.
+pub fn write_log(line: &str) {
+    let file = settings_file().with_file_name("mediaflow.log");
+    if fs::metadata(&file).map_or(false, |m| m.len() > 1_000_000) {
+        let _ = fs::rename(&file, file.with_extension("old.log"));
+    }
+    if let Some(dir) = file.parent() { let _ = fs::create_dir_all(dir); }
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = std::io::Write::write_fmt(&mut f, format_args!("{seconds} {line}\n"));
+    }
+}
+
+/// Past moves, newest first.
+pub fn load_history() -> Vec<String> {
+    let runs_dir = Path::new(&load_settings()[0]).join(".mediaflow").join("runs");
+    let mut runs: Vec<PathBuf> = fs::read_dir(runs_dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    runs.sort();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let mut lines = Vec::new();
+    for run in runs.iter().rev() {
+        let Some(stamp) = run.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u128>().ok()) else { continue };
+        let minutes = now.saturating_sub(stamp) / 60_000;
+        let age = if minutes < 60 { format!("{minutes} min ago") }
+            else if minutes < 2880 { format!("{} h ago", minutes / 60) }
+            else { format!("{} days ago", minutes / 1440) };
+        let undone = run.extension().map_or(false, |e| e == "undone");
+        for line in fs::read_to_string(run).unwrap_or_default().lines().rev() {
+            let Some((from, to)) = line.split_once('\t') else { continue };
+            let name = Path::new(from).file_name().unwrap_or_default().to_string_lossy();
+            let state = if undone { "undone" } else if Path::new(to).exists() { "moved" } else { "not at destination" };
+            lines.push(format!("{age} | {state} | {name} -> {to}"));
+        }
+    }
+    lines
+}
+
+pub struct Series { pub name: String, pub turkish: bool, pub seasons: usize, pub episodes: usize }
+
+#[derive(Default)]
+pub struct Library { pub movies: usize, pub series: Vec<Series>, pub problem: Option<String> }
+
+fn is_video(p: &Path) -> bool {
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    ["mkv","mp4","avi","mov","wmv","m4v","ts","mpg","mpeg","webm"].contains(&ext.as_str())
+}
+
+fn list(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect()
+}
+
+pub fn scan(settings: &[String]) -> Library {
+    let mut library = Library::default();
+    if let Some(missing) = settings[1..4].iter().find(|d| !Path::new(d).is_dir()) {
+        library.problem = Some(format!("Cannot find {missing}"));
+    }
+    library.movies = list(Path::new(&settings[1])).iter().filter(|p| p.is_dir() || is_video(p)).count();
+    for (root, turkish) in [(&settings[2], true), (&settings[3], false)] {
+        for folder in list(Path::new(root)).into_iter().filter(|p| p.is_dir()) {
+            let (mut seasons, mut episodes) = (0, 0);
+            for item in list(&folder) {
+                if item.is_dir() {
+                    seasons += 1;
+                    episodes += list(&item).iter().filter(|p| is_video(p)).count();
+                } else if is_video(&item) {
+                    episodes += 1;
+                }
+            }
+            let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            library.series.push(Series { name, turkish, seasons, episodes });
+        }
+    }
+    library.series.sort_by_key(|s| s.name.to_lowercase());
+    library
+}

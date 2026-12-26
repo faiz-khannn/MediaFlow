@@ -1,5 +1,6 @@
 //! Dry run by default. --apply asks before each move; --undo reverses the last run.
 mod archive;
+mod metadata;
 mod ops;
 mod store;
 mod watch;
@@ -66,6 +67,8 @@ impl App {
             plan_with(path, libs, known.as_deref())?
         };
         if self.apply && !self.auto && matches!(&result, Plan::Review(why) if why.starts_with("new series")) {
+            if let Plan::Review(why) = &result { println!("REVIEW      {name}: {why}"); }
+            for line in metadata::report(&m.title) { println!("{line}"); }
             if let (Some(season), Some(s)) = (season, &self.store) {
                 if let Some(folder) = confirm_series(&m, season, libs)? {
                     s.remember(&key, &folder)?;
@@ -186,6 +189,17 @@ fn settings() -> io::Result<(PathBuf, Libraries, u64)> {
 
 fn main() -> io::Result<()> {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
+    // Remembered series names: --names lists them, --forget NAME removes one.
+    if a.first().map_or(false, |x| x == "--names" || x == "--forget") {
+        let base = std::env::var_os("APPDATA").ok_or_else(|| io::Error::other("APPDATA is not set"))?;
+        let store = store::Store::open(&PathBuf::from(base).join("MediaFlow").join("mediaflow.db"))?;
+        if a[0] == "--forget" {
+            if let Some(name) = a.get(1) { store.forget(name)?; }
+        } else {
+            for (name, folder) in store.names()? { println!("{name}\t{folder}"); }
+        }
+        return Ok(());
+    }
     let watching = a.iter().any(|x| x == "--watch");
     let apply = watching || a.iter().any(|x| x == "--apply");
     let undo = a.iter().any(|x| x == "--undo");

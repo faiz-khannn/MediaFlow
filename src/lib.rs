@@ -35,8 +35,46 @@ fn year(s: &str) -> Option<u16> {
 fn tokens(s: &str) -> Vec<&str> {
     s.split(|c: char| " ._-()[]".contains(c)).filter(|t| !t.is_empty()).collect()
 }
+/// Lowercases and ignores separators and Turkish accents, so "Yeraltı" equals "Yeralti".
 pub fn normalize(s: &str) -> String {
-    tokens(s).join(" ").to_lowercase()
+    let plain: String = s.chars().map(|c| match c {
+        'ı' | 'İ' | 'î' => 'i', 'ş' | 'Ş' => 's', 'ç' | 'Ç' => 'c', 'ğ' | 'Ğ' => 'g',
+        'ö' | 'Ö' => 'o', 'ü' | 'Ü' => 'u', 'â' => 'a', _ => c,
+    }).collect();
+    tokens(&plain).join(" ").to_lowercase()
+}
+
+fn distance(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(x != y)).min(above + 1).min(row[j] + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// Existing series that look like `title`. Suggestions only: nothing is matched from this.
+fn similar(title: &str, libs: &Libraries) -> io::Result<Vec<String>> {
+    let want: Vec<char> = normalize(title).chars().collect();
+    let mut found = Vec::new();
+    for root in [&libs.turkish, &libs.other] {
+        for p in entries(root)?.into_iter().filter(|p| p.is_dir()) {
+            let key = folder_key(&name_of(&p)).0;
+            let chars: Vec<char> = key.chars().collect();
+            let score = 100 - distance(&want, &chars) * 100 / want.len().max(chars.len()).max(1);
+            let initials: String = key.split(' ').filter_map(|w| w.chars().next()).collect();
+            if score >= 75 || (want.len() > 1 && initials.chars().eq(want.iter().copied())) {
+                found.push((score, name_of(&p)));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(found.into_iter().take(3).map(|f| f.1).collect())
 }
 
 /// Returns (season, episode, is_multi_episode) for a marker starting at t[i].
@@ -92,7 +130,7 @@ fn folder_key(name: &str) -> (String, Option<u16>) {
     let mut t = tokens(name);
     let y = if t.len() > 1 { t.last().and_then(|l| year(l)) } else { None };
     if y.is_some() { t.pop(); }
-    (t.join(" ").to_lowercase(), y)
+    (normalize(&t.join(" ")), y)
 }
 fn name_of(p: &Path) -> String {
     p.file_name().unwrap_or_default().to_string_lossy().into_owned()
@@ -129,7 +167,11 @@ pub fn plan_with(file: &Path, libs: &Libraries, known: Option<&Path>) -> io::Res
             let mut found = matches(&libs.turkish, &m.title, m.year)?;
             found.extend(matches(&libs.other, &m.title, m.year)?);
             if let Some(k) = known { found = vec![k.to_path_buf()]; }
-            if found.is_empty() { return review(format!("new series '{}': choose Turkish or other", m.title)); }
+            if found.is_empty() {
+                let close = similar(&m.title, libs)?;
+                let hint = if close.is_empty() { String::new() } else { format!(". Similar folders: {}", close.join(" | ")) };
+                return review(format!("new series '{}': choose Turkish or other{hint}", m.title));
+            }
             if found.len() > 1 { return review(format!("several series match: {found:?}")); }
             let mut season_dirs = Vec::new();
             for p in entries(&found[0])? {
@@ -215,6 +257,12 @@ mod tests {
         assert!(matches!(go("NMD.Episode.27.mkv"), Plan::Review(_)));
         fs::create_dir(libs.other.join("NMD/S02")).unwrap();
         assert!(matches!(go("NMD.E30.mkv"), Plan::Review(_)));
+        fs::create_dir_all(root.join("tv/Yeraltı")).unwrap();
+        fs::create_dir_all(root.join("tv/The Last Empire/S01")).unwrap();
+        assert!(matches!(go("Yeralti.S01E01.mkv"), Plan::Move(_)));
+        for n in ["TLE.S01E01.mkv", "The.Last.Empir.S01E01.mkv"] {
+            assert!(matches!(go(n), Plan::Review(why) if why.contains("The Last Empire")));
+        }
         assert_eq!(go("x.mkv.part"), Plan::Ignore);
         fs::remove_dir_all(&root).unwrap();
         assert!(plan(Path::new("NMD.S01E06.mkv"), &libs).is_err());

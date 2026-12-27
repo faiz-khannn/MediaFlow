@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
-      - run: choco install innosetup --version=6.4.3 --allow-downgrade -y --no-progress
+      - run: choco install innosetup -y --no-progress
       - run: powershell -ExecutionPolicy Bypass -File installer\build.ps1
       - name: Publish the installer on the Releases page
         run: gh release create "v$env:VERSION" installer/output/MediaFlow-Setup.exe --title "MediaFlow $env:VERSION" --generate-notes --target $env:GITHUB_SHA

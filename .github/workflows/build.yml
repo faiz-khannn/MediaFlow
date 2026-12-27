@@ -1,17 +1,22 @@
-name: Build installer
+name: Build and release
 on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release
 jobs:
-  installer:
+  release:
     runs-on: windows-latest
+    env:
+      VERSION: 0.3.${{ github.run_number }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
       - run: choco install innosetup --version=6.4.3 --allow-downgrade -y --no-progress
       - run: powershell -ExecutionPolicy Bypass -File installer\build.ps1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MediaFlow-Setup
-          path: installer/output/MediaFlow-Setup.exe
+      - name: Publish the installer on the Releases page
+        run: gh release create "v$env:VERSION" installer/output/MediaFlow-Setup.exe --title "MediaFlow $env:VERSION" --generate-notes --target $env:GITHUB_SHA

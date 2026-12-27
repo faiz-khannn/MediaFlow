@@ -1,7 +1,11 @@
 ; Per-user installer, no administrator rights needed. Built by build.ps1.
+; The release build passes its own number.
+#ifndef Version
+  #define Version "0.3.0"
+#endif
 [Setup]
 AppName=MediaFlow
-AppVersion=0.2.0
+AppVersion={#Version}
 SetupIconFile=mediaflow.ico
 UninstallDisplayIcon={app}\MediaFlow.exe
 DefaultDirName={localappdata}\Programs\MediaFlow

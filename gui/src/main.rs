@@ -112,6 +112,7 @@ impl Dashboard {
         self.log.lock().unwrap().clear();
         self.typed.clear();
         let mut command = Command::new(engine());
+        command.env("MEDIAFLOW_EVENTS", "1");
         match mode {
             Mode::Watch => { command.arg("--watch"); }
             Mode::Review => { command.arg("--apply"); }
@@ -166,16 +167,19 @@ impl Dashboard {
         }
     }
 
-    /// The engine's pending question, read from its last line of output.
+    /// The engine's pending question. It announces the kind of answer with an "@ask" line.
     fn question(&self) -> (Ask, String) {
-        let last = self.log.lock().unwrap().last().cloned().unwrap_or_default();
-        let ask = if self.mode != Mode::Review { Ask::Nothing }
-            else if last.starts_with("New series '") { Ask::Category }
-            else if last.ends_with("[y/N]") { Ask::YesNo }
-            else if last.ends_with("Password (Enter to skip)") { Ask::Password }
-            else if last.starts_with("Folder name (") || last == "Season number?" { Ask::Text }
-            else { Ask::Nothing };
-        (ask, last)
+        let log = self.log.lock().unwrap();
+        let kind = log.last().and_then(|l| l.strip_prefix("@ask ")).filter(|_| self.mode == Mode::Review);
+        let ask = match kind {
+            Some("category") => Ask::Category,
+            Some("yesno") => Ask::YesNo,
+            Some("password") => Ask::Password,
+            Some(_) => Ask::Text,
+            None => Ask::Nothing,
+        };
+        let text = log.len().checked_sub(2).and_then(|i| log.get(i)).cloned().unwrap_or_default();
+        (ask, text.replace(" [y/N]", "").replace(". [t]urkish, [o]ther, Enter to skip", ". Which kind is it?"))
     }
 
     fn answer(&mut self, text: &str) {

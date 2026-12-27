@@ -45,7 +45,7 @@ Two programs, so the window stays separate from the code that moves files.
 - **Windows `curl`** rather than `reqwest`: fewer dependencies for a few small requests.
 
 ## Install
-Get `MediaFlow-Setup.exe` from the latest successful run under **Actions → Build installer** (artifact `MediaFlow-Setup`). Install 7-Zip for archives. See [USER_GUIDE.md](USER_GUIDE.md).
+Get `MediaFlow-Setup.exe` from the latest entry on the repository's **Releases** page. Every push to `main` builds and publishes a new one. Install 7-Zip for archives. See [USER_GUIDE.md](USER_GUIDE.md).
 
 To build locally (Rust, Visual Studio C++ Build Tools with Windows SDK, Inno Setup 6):
 

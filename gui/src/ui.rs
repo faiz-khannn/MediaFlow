@@ -30,10 +30,21 @@ fn card(title: &'static str, value: String) -> Div {
         .child(div().text_2xl().font_weight(FontWeight::BOLD).child(value))
 }
 
+/// Plain wording for the engine's labels. Other lines pass through unchanged.
+fn plain(line: String) -> String {
+    if line == "MOVED" { return "Moved".into(); }
+    for (tag, words) in [("WOULD MOVE  ", "Ready to move: "), ("REVIEW      ", "Needs you: "), ("FAILED      ", "Problem: "),
+        ("WAITING     ", "Waiting: "), ("ARCHIVE     ", "Archive: "), ("MATCH       ", "Online match: "), ("SUGGESTION  ", "Suggestion: "),
+        ("NOTE        ", "Note: "), ("IGNORED     ", "Skipped: "), ("PARTLY DONE ", "Partly finished: "), ("DONE        ", "Finished: ")] {
+        if let Some(rest) = line.strip_prefix(tag) { return format!("{words}{rest}"); }
+    }
+    line
+}
+
 fn rows(lines: Vec<String>, empty: &'static str) -> Div {
     let list = div().p_2().rounded_lg().bg(rgb(CARD)).text_sm();
     if lines.is_empty() { return list.p_4().text_color(rgb(MUTED)).child(empty); }
-    list.children(lines.into_iter().map(|line| {
+    list.children(lines.into_iter().filter(|l| !l.starts_with('@')).map(|line| {
         // The dot shows the outcome at a glance.
         let dot = if line.starts_with("FAILED") { RED }
             else if line.starts_with("REVIEW") || line.starts_with("WAITING") { YELLOW }
@@ -41,7 +52,7 @@ fn rows(lines: Vec<String>, empty: &'static str) -> Div {
             else { GREY };
         div().flex().gap_3().items_center().px_2().py_2().rounded_md().hover(|s| s.bg(rgb(HOVER)))
             .child(div().flex_shrink_0().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(dot)))
-            .child(div().flex_1().min_w_0().child(line))
+            .child(div().flex_1().min_w_0().child(plain(line)))
     }))
 }
 
@@ -56,7 +67,13 @@ impl Dashboard {
         let watching = self.mode == Mode::Watch;
         let episodes: usize = lib.series.iter().map(|s| s.episodes).sum();
         let moved = self.history.iter().filter(|l| l.contains("| moved |")).count();
+        let summary = match (watching, review) {
+            (true, 0) => "Watching. Nothing needs you.".to_string(),
+            (true, n) => format!("Watching. {n} item(s) need you."),
+            (false, _) => "Monitoring is off.".to_string(),
+        };
         div().flex().flex_col().gap_4()
+            .child(div().text_xl().child(summary))
             .child(wrap()
                 .child(button("h-watch", if watching { "Stop monitoring" } else { "Start monitoring" }, BLUE, cx, |this| this.toggle_watch()))
                 .child(div().text_color(rgb(MUTED)).child("Monitoring moves recognised files without asking.")))

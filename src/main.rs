@@ -7,8 +7,17 @@ mod watch;
 use mediaflow::{normalize, parse, plan_with, Kind, Libraries, Media, Plan};
 use std::{fs, io, path::{Path, PathBuf}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
+/// The kind of answer a question needs, so the window does not have to read its wording.
+fn kind_of(question: &str) -> &'static str {
+    if question.starts_with("New series '") { "category" }
+    else if question.ends_with("[y/N]") { "yesno" }
+    else if question.contains("Password") { "password" }
+    else { "text" }
+}
+
 fn ask(question: &str) -> io::Result<String> {
     println!("{question}");
+    if std::env::var_os("MEDIAFLOW_EVENTS").is_some() { println!("@ask {}", kind_of(question)); }
     let mut s = String::new();
     io::stdin().read_line(&mut s)?;
     Ok(s.trim().to_string())
@@ -393,4 +402,15 @@ fn main() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn question_kinds() {
+        assert_eq!(super::kind_of("New series 'X'. [t]urkish, [o]ther, Enter to skip"), "category");
+        assert_eq!(super::kind_of("Move this file? [y/N]"), "yesno");
+        assert_eq!(super::kind_of("wrong. Password (Enter to skip)"), "password");
+        assert_eq!(super::kind_of("Season number?"), "text");
+    }
 }

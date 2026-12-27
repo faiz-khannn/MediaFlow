@@ -13,6 +13,7 @@ if ($code -ne 0) { throw "Window build failed" }
 $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw "Install Inno Setup 6 from jrsoftware.org, then run this again" }
-& $iscc installer\MediaFlow.iss
+$version = if ($env:VERSION) { $env:VERSION } else { "0.3.0" }
+& $iscc "/DVersion=$version" installer\MediaFlow.iss
 if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
 Write-Host "Installer: installer\output\MediaFlow-Setup.exe"

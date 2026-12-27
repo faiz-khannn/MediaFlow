@@ -2,6 +2,7 @@
 //! Window state and engine control. Drawing is in ui.rs.
 mod data;
 mod emby;
+mod review;
 mod system;
 mod ui;
 use data::{load_history, load_settings, save_settings, scan, Library};
@@ -33,6 +34,7 @@ struct Dashboard {
     page: Page, log: Log, child: Option<Child>, mode: Mode, typed: String, focus: FocusHandle, confirm_undo: bool,
     fields: Vec<String>, selected: usize, message: String, history: Vec<String>, library: Library, names: Vec<(String, String)>, queue: Vec<(String, String)>,
     moved: Arc<AtomicBool>, refresh_at: Option<Instant>, emby_status: emby::Status,
+    folder: String, choice: Option<bool>, card_file: String, pending: Option<String>,
     opts: system::Options, alerts: Arc<AtomicBool>, tray: Option<TrayIcon>, hwnd: isize, autostart: bool, start_hidden: bool,
 }
 
@@ -111,6 +113,8 @@ impl Dashboard {
         self.stop();
         self.log.lock().unwrap().clear();
         self.typed.clear();
+        self.card_file.clear();
+        self.pending = None;
         let mut command = Command::new(engine());
         command.env("MEDIAFLOW_EVENTS", "1");
         match mode {
@@ -193,6 +197,8 @@ impl Dashboard {
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Settings {
             if let Some(field) = self.fields.get_mut(self.selected) { edit(field, event, cx); }
+        } else if self.page == Page::Activity && self.question().0 == Ask::Category {
+            edit(&mut self.folder, event, cx);
         } else if self.page == Page::Activity && matches!(self.question().0, Ask::Text | Ask::Password) {
             if event.keystroke.key == "enter" {
                 let text = self.typed.clone();
@@ -268,6 +274,7 @@ fn main() {
                     let alive = this.update(cx, |this, cx| {
                         this.tray_events(cx);
                         this.emby_tick();
+                        this.review_tick();
                         // Hidden after the first frame, so the window keeps its normal size.
                         if std::mem::take(&mut this.start_hidden) {
                             if this.tray.is_some() { system::show(this.hwnd, false); }
@@ -291,6 +298,7 @@ fn main() {
                     focus: cx.focus_handle(), confirm_undo: false, fields: Vec::new(), selected: 0, message: String::new(),
                     history: Vec::new(), library: Library::default(), names: Vec::new(), queue: Vec::new(),
                     moved: Arc::default(), refresh_at: None, emby_status: Arc::default(),
+                    folder: String::new(), choice: None, card_file: String::new(), pending: None,
                     opts, alerts: Arc::new(AtomicBool::new(opts.notify)), tray: if opts.tray { system::tray() } else { None },
                     hwnd, autostart: system::autostart(), start_hidden: std::env::args().any(|a| a == "--tray"),
                 };

@@ -77,6 +77,11 @@ impl App {
         };
         if self.apply && !self.auto && matches!(&result, Plan::Review(why) if why.starts_with("new series")) {
             if let Plan::Review(why) = &result { println!("REVIEW      {name}: {why}"); }
+            if let (true, Kind::Episode { season, episode }) = (std::env::var_os("MEDIAFLOW_EVENTS").is_some(), &m.kind) {
+                // One structured line for the window's review card.
+                println!("@card\t{name}\t{}\t{}\t{episode}\t{}\t{}", m.title, season.map_or(String::new(), |s| s.to_string()),
+                    libs.turkish.display(), libs.other.display());
+            }
             let (lines, online) = metadata::report(&m.title);
             for line in lines { println!("{line}"); }
             let rules = std::env::var_os("APPDATA")

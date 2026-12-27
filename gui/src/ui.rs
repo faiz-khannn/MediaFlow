@@ -1,6 +1,6 @@
 //! Sidebar and screens.
-use super::{data::LABELS, Ask, Dashboard, Mode, Page};
-use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, FontWeight, Stateful, Window};
+use super::{data::LABELS, review::Card, Ask, Dashboard, Mode, Page};
+use gpui::{div, prelude::*, px, relative, rgb, AnyElement, Context, Div, FontWeight, Stateful, Window};
 
 const BG: u32 = 0x313338;
 const SIDE: u32 = 0x2b2d31;
@@ -96,7 +96,11 @@ impl Dashboard {
                 .child(button("review", "Review and move", BLUE, cx, |this| this.start(Mode::Review)))
                 .child(div().text_color(rgb(MUTED)).child("Both pause monitoring.")),
         );
-        if ask != Ask::Nothing {
+        if let (true, Some(card)) = (ask == Ask::Category, self.card()) {
+            // Typing edits the folder name on the card.
+            window.focus(&self.focus);
+            page = page.child(self.review_card(card, cx));
+        } else if ask != Ask::Nothing {
             let row = match ask {
                 Ask::Category => wrap()
                     .child(button("tr", "Turkish series", BLUE, cx, |this| this.answer("t")))
@@ -136,6 +140,41 @@ impl Dashboard {
                     .child(act("cancel", "Cancel", "--cancel", cx))
                     .child(act("retry", "Retry / resume", "--retry", cx))
             }).collect::<Vec<_>>())
+    }
+
+    fn review_card(&self, card: Card, cx: &mut Cx) -> Div {
+        let block = |title: &'static str| div().flex().flex_col().gap_2().p_4().rounded_lg().bg(rgb(CARD))
+            .child(div().text_xs().text_color(rgb(MUTED)).child(title));
+        let season = card.season.map_or("Season not in the name".to_string(), |s| format!("Season {s}"));
+        let mut suggestion = block("SUGGESTION");
+        if let Some(percent) = card.confidence() {
+            suggestion = suggestion.child(div().h(px(6.)).rounded_full().bg(rgb(DEEP))
+                .child(div().h(px(6.)).rounded_full().bg(rgb(GREEN)).w(relative(percent.min(100.) / 100.))));
+        }
+        let suggestion = suggestion.child(if card.suggestion.is_empty() { "Looking it up...".to_string() } else { card.suggestion.clone() });
+        let matches = if card.matches.is_empty() { vec!["No online matches".to_string()] } else { card.matches.clone() };
+        let folder = if self.folder.is_empty() { card.title.clone() } else { self.folder.clone() };
+        let destination = match self.choice {
+            None => "Choose Turkish or Other to see the destination".to_string(),
+            Some(turkish) => format!("{}\\{folder}\\{}", if turkish { &card.turkish_root } else { &card.other_root },
+                card.season.map_or("(season is asked next)".to_string(), |s| format!("S{s:02}"))),
+        };
+        let tint = |on: bool| if on { BLUE } else { GREY };
+        div().flex().flex_col().gap_3()
+            .child(div().text_xl().font_weight(FontWeight::BOLD).child("New series found"))
+            .child(div().text_2xl().font_weight(FontWeight::BOLD).child(card.title.clone()))
+            .child(div().text_color(rgb(MUTED)).child(format!("{season} · Episode {} · {}", card.episode, card.file)))
+            .child(suggestion)
+            .child(wrap()
+                .child(button("c-tr", "Turkish series", tint(self.choice == Some(true)), cx, |this| this.choice = Some(true)))
+                .child(button("c-other", "Other series", tint(self.choice == Some(false)), cx, |this| this.choice = Some(false))))
+            .child(block("ONLINE MATCHES").children(matches.into_iter().map(|m| div().child(m))))
+            .child(block("FOLDER NAME (type to change)")
+                .child(div().px_3().py_2().rounded_md().bg(rgb(DEEP)).border_1().border_color(rgb(CYAN)).child(format!("{}|", self.folder)))
+                .child(div().text_sm().text_color(rgb(MUTED)).child(destination)))
+            .child(wrap().justify_end()
+                .child(button("c-skip", "Skip for now", GREY, cx, |this| this.answer("")))
+                .child(button("c-ok", "Confirm and move", if self.choice.is_some() { GREEN } else { GREY }, cx, |this| this.confirm_card())))
     }
 
     fn history_page(&self, cx: &mut Cx) -> Div {

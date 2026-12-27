@@ -40,8 +40,17 @@ fn tmdb(v: &Value) -> Vec<Hit> {
     }).collect()
 }
 
+/// Audio language tags read by FFprobe. Empty if it is not installed or the file has none.
+pub fn audio_languages(file: &std::path::Path) -> Vec<String> {
+    let out = Command::new("ffprobe").args(["-v", "quiet", "-print_format", "json", "-show_streams", "-select_streams", "a"])
+        .arg(file).stdin(Stdio::null()).output();
+    let json: Option<Value> = out.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok());
+    json.iter().flat_map(|v| v["streams"].as_array().into_iter().flatten())
+        .map(|s| text(&s["tags"]["language"]).to_lowercase()).filter(|l| !l.is_empty()).collect()
+}
+
 /// Only hits whose title equals the file's title count towards a suggestion.
-fn describe(title: &str, hits: &[Hit]) -> Vec<String> {
+fn describe(title: &str, hits: &[Hit]) -> (Vec<String>, Option<bool>) {
     let mut lines: Vec<String> = hits.iter()
         .map(|h| format!("MATCH       {}: {} ({}), language {}", h.source, h.name, h.year, h.language))
         .collect();
@@ -49,16 +58,17 @@ fn describe(title: &str, hits: &[Hit]) -> Vec<String> {
     let exact: Vec<bool> = hits.iter()
         .filter(|h| normalize(&h.name) == want || normalize(&h.original) == want)
         .map(|h| h.turkish).collect();
-    lines.push(match (exact.contains(&true), exact.contains(&false)) {
-        (true, false) => "SUGGESTION  Turkish series".into(),
-        (false, true) => "SUGGESTION  Other series".into(),
-        (true, true) => "NOTE        matches with this title disagree, so check the year".into(),
-        _ => "NOTE        no online match with this exact title".into(),
-    });
-    lines
+    // None when nothing matches the title exactly, or the matches disagree.
+    let turkish = match (exact.contains(&true), exact.contains(&false)) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        (true, true) => { lines.push("NOTE        online matches disagree, so check the year".into()); None }
+        _ => None,
+    };
+    (lines, turkish)
 }
 
-pub fn report(title: &str) -> Vec<String> {
+pub fn report(title: &str) -> (Vec<String>, Option<bool>) {
     let mut hits = Vec::new();
     let mut problems = Vec::new();
     match get("https://api.tvmaze.com/search/shows", &[("q", title)]) {
@@ -71,8 +81,9 @@ pub fn report(title: &str) -> Vec<String> {
             None => problems.push("NOTE        TMDb lookup failed: check the connection and key".to_string()),
         }
     }
-    problems.extend(describe(title, &hits));
-    problems
+    let (lines, turkish) = describe(title, &hits);
+    problems.extend(lines);
+    (problems, turkish)
 }
 
 #[cfg(test)]
@@ -85,9 +96,9 @@ mod tests {
         let b: Value = serde_json::from_str(r#"{"results":[{"name":"Underground","original_name":"Yeraltı","original_language":"tr","origin_country":["TR"],"first_air_date":""}]}"#).unwrap();
         let mut hits = tvmaze(&a);
         hits.extend(tmdb(&b));
-        let lines = describe("Yeralti", &hits);
+        let (lines, turkish) = describe("Yeralti", &hits);
         assert_eq!(lines[0], "MATCH       TVmaze: Yeralti (2026), language Turkish");
         assert!(lines[1].contains("year unknown"));
-        assert_eq!(lines[2], "SUGGESTION  Turkish series");
+        assert_eq!(turkish, Some(true));
     }
 }

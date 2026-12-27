@@ -17,7 +17,7 @@ pub enum Kind {
 pub struct Media { pub title: String, pub year: Option<u16>, pub kind: Kind }
 
 #[derive(Debug, PartialEq)]
-pub enum Plan { Move(PathBuf), Review(String), Ignore }
+pub enum Plan { Move(PathBuf), Duplicate(String, PathBuf), Review(String), Ignore }
 
 pub struct Libraries { pub movies: PathBuf, pub turkish: PathBuf, pub other: PathBuf }
 
@@ -98,6 +98,15 @@ fn marker(t: &[String], i: usize) -> Option<(Option<u32>, u32, bool)> {
     if w == "season" && next(2) == "episode" {
         return Some((Some(num(next(1), 2)?), num(next(3), 3)?, false));
     }
+    // Turkish naming: "1. Sezon 5. Bölüm", "Sezon 1 Bölüm 5", "28. Bölüm", "Bölüm 28".
+    if w == "sezon" && next(2) == "bolum" {
+        return Some((Some(num(next(1), 2)?), num(next(3), 3)?, false));
+    }
+    if let Some(n) = num(w, 3) {
+        if next(1) == "sezon" && next(3) == "bolum" { return Some((Some(n), num(next(2), 3)?, false)); }
+        if next(1) == "bolum" { return Some((None, n, false)); }
+    }
+    if w == "bolum" { return Some((None, num(next(1), 3)?, false)); }
     if w == "episode" { return Some((None, num(next(1), 3)?, false)); }
     if let Some(e) = w.strip_prefix('e').and_then(|n| if n.len() >= 2 { num(n, 3) } else { None }) {
         return Some((None, e, false));
@@ -108,7 +117,7 @@ fn marker(t: &[String], i: usize) -> Option<(Option<u32>, u32, bool)> {
 pub fn parse(file_name: &str) -> Media {
     let stem = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or(file_name);
     let raw = tokens(stem);
-    let low: Vec<String> = raw.iter().map(|t| t.to_lowercase()).collect();
+    let low: Vec<String> = raw.iter().map(|t| normalize(t)).collect();
     for i in 0..low.len() {
         if let Some((season, episode, multi)) = marker(&low, i) {
             let mut end = i;
@@ -189,13 +198,13 @@ pub fn plan_with(file: &Path, libs: &Libraries, known: Option<&Path>) -> io::Res
             if dirs.len() > 1 { return review("two folders for the same season"); }
             let dir = dirs.pop().unwrap_or_else(|| found[0].join(format!("S{season:02}")));
             let dest = dir.join(&name);
-            if dest.exists() { return review("duplicate: destination exists"); }
+            if dest.exists() { return Ok(Plan::Duplicate("duplicate: destination exists".into(), dest)); }
             if is_video && dir.is_dir() {
                 // Loose files in the series root are checked too.
                 for p in entries(&dir)?.into_iter().chain(entries(&found[0])?) {
                     if VIDEO.contains(&ext(&p).as_str())
                         && matches!(parse(&name_of(&p)).kind, Kind::Episode { season: s, episode: n } if n == episode && s.map_or(true, |s| s == season)) {
-                        return review(format!("duplicate episode: {}", p.display()));
+                        return Ok(Plan::Duplicate(format!("duplicate episode: {}", p.display()), dest));
                     }
                 }
             }
@@ -206,25 +215,65 @@ pub fn plan_with(file: &Path, libs: &Libraries, known: Option<&Path>) -> io::Res
                 let other = parse(&name_of(&p));
                 if is_video && p.is_file() && VIDEO.contains(&ext(&p).as_str())
                     && other.year == Some(year) && normalize(&other.title) == normalize(&m.title) {
-                    return review(format!("duplicate movie: {}", p.display()));
+                    let dest = libs.movies.join(format!("{} ({year})", m.title)).join(&name);
+                    return Ok(Plan::Duplicate(format!("duplicate movie: {}", p.display()), dest));
                 }
             }
             let mut found = matches(&libs.movies, &m.title, Some(year))?;
             if found.len() > 1 { return review(format!("several movie folders match: {found:?}")); }
             let dir = found.pop().unwrap_or_else(|| libs.movies.join(format!("{} ({year})", m.title)));
             if is_video && dir.is_dir() && entries(&dir)?.iter().any(|p| VIDEO.contains(&ext(p).as_str())) {
-                return review("duplicate or alternate release: folder already has a video");
+                return Ok(Plan::Duplicate("duplicate or alternate release: folder already has a video".into(), dir.join(&name)));
             }
             let dest = dir.join(&name);
-            if dest.exists() { return review("duplicate: destination exists"); }
+            if dest.exists() { return Ok(Plan::Duplicate("duplicate: destination exists".into(), dest)); }
             Ok(Plan::Move(dest))
         }
+    }
+}
+
+/// Advice for a new series from the user's rules and the evidence. It never moves anything.
+/// `rules` has lines such as "kurulus = turkish" or "somegroup = other".
+pub fn suggest(name: &str, audio: &[String], online: Option<bool>, rules: &str) -> String {
+    let words = normalize(name);
+    for line in rules.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        let Some((text, category)) = line.split_once('=') else { continue };
+        let (text, category) = (normalize(text), category.trim().to_lowercase());
+        if !text.is_empty() && words.contains(&text) && (category == "turkish" || category == "other") {
+            let label = if category == "turkish" { "Turkish" } else { "Other" };
+            return format!("SUGGESTION  {label} series (100%): your rule for '{text}'");
+        }
+    }
+    let (mut score, mut why) = (0, Vec::new());
+    if online == Some(true) { score += 60; why.push("online match is Turkish"); }
+    if audio.iter().any(|a| a == "tur" || a == "tr") { score += 30; why.push("audio is Turkish"); }
+    let marked = words.split(' ').any(|w| ["bolum", "sezon", "turkish"].contains(&w)) || name.contains(['ı', 'ş', 'ğ', 'İ']);
+    if marked { score += 20; why.push("filename uses Turkish words"); }
+    match (score, online) {
+        (0, Some(false)) => "SUGGESTION  Other series (60%): online match is not Turkish".into(),
+        (0, _) => "NOTE        no evidence for either category".into(),
+        (_, Some(false)) => format!("NOTE        evidence disagrees: {}, but the online match is not Turkish", why.join(", ")),
+        _ => format!("SUGGESTION  Turkish series ({}%): {}", score.min(95), why.join(", ")),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turkish_names_and_suggestions() {
+        for (n, s) in [("Yeralti.28.Bölüm.1080p.mkv", None), ("Yeralti Bolum 28.mkv", None),
+            ("Yeralti.1.Sezon.28.Bolum.mkv", Some(1)), ("Yeralti Sezon 1 Bölüm 28.mkv", Some(1))] {
+            let m = parse(n);
+            assert_eq!((m.title.as_str(), m.kind), ("Yeralti", Kind::Episode { season: s, episode: 28 }), "{n}");
+        }
+        let tur = vec!["tur".to_string()];
+        assert!(suggest("X.3.Bolum.mkv", &tur, None, "").starts_with("SUGGESTION  Turkish series (50%)"));
+        assert!(suggest("X.S01E01.mkv", &tur, Some(false), "").starts_with("NOTE"));
+        assert!(suggest("X.S01E01.mkv", &[], Some(false), "").contains("Other"));
+        assert!(suggest("X.S01E01.GRP.mkv", &tur, None, "# c\ngrp = other").contains("Other series (100%)"));
+    }
 
     #[test]
     fn parsing() {
@@ -251,10 +300,10 @@ mod tests {
         assert_eq!(go("New.Movie.2025.mkv"), Plan::Move(libs.movies.join("New Movie (2025)/New.Movie.2025.mkv")));
         for n in ["BCV.S01E01.mkv", "BCV.zip"] { assert!(matches!(go(n), Plan::Review(_))); }
         fs::write(libs.other.join("NMD/S01/NMD.1x06.mp4"), "").unwrap();
-        assert!(matches!(go("NMD.S01E06.mkv"), Plan::Review(_)));
+        assert!(matches!(go("NMD.S01E06.mkv"), Plan::Duplicate(..)));
         assert_eq!(go("NMD_-_Episode_28.mp4"), Plan::Move(libs.other.join("NMD/S01/NMD_-_Episode_28.mp4")));
         fs::write(libs.other.join("NMD/S01/NMD_-_Episode_27.mp4"), "").unwrap();
-        assert!(matches!(go("NMD.Episode.27.mkv"), Plan::Review(_)));
+        assert!(matches!(go("NMD.Episode.27.mkv"), Plan::Duplicate(..)));
         fs::create_dir(libs.other.join("NMD/S02")).unwrap();
         assert!(matches!(go("NMD.E30.mkv"), Plan::Review(_)));
         fs::create_dir_all(root.join("tv/Yeraltı")).unwrap();

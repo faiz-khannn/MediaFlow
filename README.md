@@ -53,5 +53,11 @@ To build locally (Rust, Visual Studio C++ Build Tools with Windows SDK, Inno Set
 
 Default folders are `F:\Incoming` and `F:\Download here\{mm,tv,mtv}`; change them in Settings.
 
+## Turkish detection and custom rules
+For a new series, review shows a suggestion with a confidence score, from the online match, the audio language (needs FFmpeg's `ffprobe` on the PATH) and Turkish words such as `Bölüm` or `Sezon`. You always confirm. Add your own rules to `%APPDATA%\MediaFlow\rules.txt`, one per line:
+
+    kurulus = turkish
+    somegroup = other
+
 ## Not built yet
-Library index and pending queue in the database; pause, cancel and retry per item; replace or rename choices for duplicates; confidence scores and custom rules; FFprobe inspection; cross-drive moves; configurable archive retention; nested archives. Automated tests cover parsing, planning, moving, undo, name storage, path safety and metadata parsing, not the window.
+Replaced files are kept in `Incoming\.mediaflow\replaced`; `--cleanup DAYS` removes old processed archives after asking. Automated tests cover parsing, planning, moving, undo, name storage, path safety and metadata parsing, not the window.

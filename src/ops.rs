@@ -1,5 +1,5 @@
 //! Moves files without overwriting, and records each move so a run can be undone.
-use std::{fs::{self, OpenOptions}, io::{self, Write}, path::Path, time::Duration};
+use std::{fs::{self, OpenOptions}, io::{self, Read, Write}, path::Path, time::Duration};
 
 fn refuse(msg: &str) -> io::Error { io::Error::new(io::ErrorKind::Other, msg.to_string()) }
 
@@ -14,10 +14,53 @@ pub fn busy(file: &Path) -> io::Result<bool> {
     Ok(recent || partial)
 }
 
+/// The path itself if unused, otherwise "name (2).ext", "name (3).ext" and so on.
+pub fn free_name(to: &Path) -> std::path::PathBuf {
+    let stem = to.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ext = to.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    let mut path = to.to_path_buf();
+    let mut n = 2;
+    while path.exists() {
+        path = to.with_file_name(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    path
+}
+
 /// Rename only, so it fails across drives instead of copying.
 fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     if to.try_exists()? { return Err(refuse("destination already exists")); }
-    fs::rename(from, to)
+    match fs::rename(from, to) {
+        // "Not the same device": 17 on Windows, 18 elsewhere.
+        Err(e) if e.raw_os_error() == Some(if cfg!(windows) { 17 } else { 18 }) => copy_verified(from, to),
+        other => other,
+    }
+}
+
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    if fs::metadata(a)?.len() != fs::metadata(b)?.len() { return Ok(false); }
+    let (mut a, mut b) = (fs::File::open(a)?, fs::File::open(b)?);
+    let (mut x, mut y) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 { return Ok(true); }
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] { return Ok(false); }
+    }
+}
+
+/// Across drives: copy to a temporary name, compare every byte, and only then remove the source.
+fn copy_verified(from: &Path, to: &Path) -> io::Result<()> {
+    let mut part = to.as_os_str().to_owned();
+    part.push(".mfpart");
+    let part = Path::new(&part);
+    let copied = fs::copy(from, part).and_then(|_| same_bytes(from, part));
+    if !matches!(copied, Ok(true)) || to.try_exists()? {
+        let _ = fs::remove_file(part);
+        return Err(copied.err().unwrap_or_else(|| refuse("copy did not verify, or the destination appeared")));
+    }
+    fs::rename(part, to)?;
+    fs::remove_file(from)
 }
 
 /// The journal line is written before the move, so a crash cannot lose the record.
@@ -45,6 +88,8 @@ pub fn undo(dir: &Path) -> io::Result<(usize, usize)> {
         let Some((from, to)) = line.split_once('\t') else { continue };
         let (from, to) = (Path::new(from), Path::new(to));
         if from.exists() && !to.exists() { continue; } // never moved
+        // An archive removed by --cleanup is gone for good and must not block later undos.
+        if !to.exists() && to.parent().map_or(false, |p| p.ends_with(".mediaflow/processed")) { continue; }
         match rename_new(to, from) { Ok(()) => done += 1, Err(_) => failed += 1 }
     }
     if failed == 0 { fs::rename(&last, last.with_extension("undone"))?; }
@@ -54,6 +99,21 @@ pub fn undo(dir: &Path) -> io::Result<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_across_drives() {
+        let root = std::env::temp_dir().join(format!("mf-copy-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let (a, b) = (root.join("a"), root.join("b"));
+        fs::write(&a, "data").unwrap();
+        fs::write(&b, "old").unwrap();
+        assert!(copy_verified(&a, &b).is_err());
+        assert!(a.exists() && fs::read_to_string(&b).unwrap() == "old");
+        fs::remove_file(&b).unwrap();
+        copy_verified(&a, &b).unwrap();
+        assert!(!a.exists() && fs::read_to_string(&b).unwrap() == "data");
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn move_and_undo() {

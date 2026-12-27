@@ -27,11 +27,11 @@ enum Mode { Off, Watch, Preview, Review, Undo }
 enum Ask { Nothing, Category, YesNo, Text, Password }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Home, Activity, History, Libraries, Settings }
+enum Page { Home, Activity, Queue, History, Libraries, Settings }
 
 struct Dashboard {
     page: Page, log: Log, child: Option<Child>, mode: Mode, typed: String, focus: FocusHandle, confirm_undo: bool,
-    fields: Vec<String>, selected: usize, message: String, history: Vec<String>, library: Library, names: Vec<(String, String)>,
+    fields: Vec<String>, selected: usize, message: String, history: Vec<String>, library: Library, names: Vec<(String, String)>, queue: Vec<(String, String)>,
     moved: Arc<AtomicBool>, refresh_at: Option<Instant>, emby_status: emby::Status,
     opts: system::Options, alerts: Arc<AtomicBool>, tray: Option<TrayIcon>, hwnd: isize, autostart: bool, start_hidden: bool,
 }
@@ -85,7 +85,20 @@ impl Dashboard {
         self.refresh();
     }
 
+    /// Pause, cancel or retry one waiting file. The file itself is never touched.
+    fn queue_action(&mut self, command: &str, index: usize) {
+        if let Some((_, path)) = self.queue.get(index) { Self::engine_output(&[command, path]); }
+        self.refresh();
+    }
+
     fn refresh(&mut self) {
+        if self.page == Page::Queue {
+            // (status, path)
+            self.queue = Self::engine_output(&["--queue"]).lines().filter_map(|l| {
+                let mut part = l.split('\t');
+                Some((part.next()?.to_string(), part.next()?.to_string()))
+            }).collect();
+        }
         if self.page == Page::Libraries {
             self.names = Self::engine_output(&["--names"]).lines()
                 .filter_map(|l| l.split_once('\t').map(|(n, f)| (n.to_string(), f.to_string()))).collect();
@@ -272,7 +285,7 @@ fn main() {
                 let mut this = Dashboard {
                     page: Page::Home, log: Log::default(), child: None, mode: Mode::Off, typed: String::new(),
                     focus: cx.focus_handle(), confirm_undo: false, fields: Vec::new(), selected: 0, message: String::new(),
-                    history: Vec::new(), library: Library::default(), names: Vec::new(),
+                    history: Vec::new(), library: Library::default(), names: Vec::new(), queue: Vec::new(),
                     moved: Arc::default(), refresh_at: None, emby_status: Arc::default(),
                     opts, alerts: Arc::new(AtomicBool::new(opts.notify)), tray: if opts.tray { system::tray() } else { None },
                     hwnd, autostart: system::autostart(), start_hidden: std::env::args().any(|a| a == "--tray"),

@@ -1,7 +1,9 @@
 ; Per-user installer, no administrator rights needed. Built by build.ps1.
 [Setup]
 AppName=MediaFlow
-AppVersion=0.1.0
+AppVersion=0.2.0
+SetupIconFile=mediaflow.ico
+UninstallDisplayIcon={app}\MediaFlow.exe
 DefaultDirName={localappdata}\Programs\MediaFlow
 DefaultGroupName=MediaFlow
 PrivilegesRequired=lowest

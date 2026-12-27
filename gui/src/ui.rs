@@ -102,6 +102,25 @@ impl Dashboard {
         page.child(rows(lines, "No activity yet."))
     }
 
+    fn queue_page(&self, cx: &mut Cx) -> Div {
+        div().flex().flex_col().gap_3()
+            .child(wrap().child(button("q-refresh", "Refresh", GREY, cx, |this| this.refresh()))
+                .child(div().text_color(rgb(MUTED)).child("Files waiting in Incoming. Pause and Cancel stop monitoring from moving a file.")))
+            .children(self.queue.iter().enumerate().map(|(i, (status, path))| {
+                let act = |id: &'static str, label: &'static str, command: &'static str, cx: &mut Cx| {
+                    div().id((id, i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| { this.queue_action(command, i); cx.notify(); }))
+                };
+                let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
+                div().flex().flex_wrap().gap_3().items_center().p_3().rounded_lg().bg(rgb(CARD))
+                    .child(div().flex_1().min_w(px(220.)).child(name))
+                    .child(div().text_color(rgb(MUTED)).child(status.clone()))
+                    .child(act("pause", "Pause", "--pause", cx))
+                    .child(act("cancel", "Cancel", "--cancel", cx))
+                    .child(act("retry", "Retry / resume", "--retry", cx))
+            }).collect::<Vec<_>>())
+    }
+
     fn history_page(&self, cx: &mut Cx) -> Div {
         let undo = if self.confirm_undo {
             button("undo", "Click again to undo", 0xb62324, cx, |this| { this.start(Mode::Undo); this.goto(Page::Activity); })
@@ -174,7 +193,7 @@ impl Render for Dashboard {
         let mut side = div().flex().flex_col().gap_1().w(px(232.)).h_full().flex_shrink_0().bg(rgb(SIDE))
             .child(div().h(px(48.)).flex().items_center().px_4().border_b_1().border_color(rgb(DEEP))
                 .font_weight(FontWeight::BOLD).child("MediaFlow"));
-        for (page, label, group) in [(Page::Home, "Home", "OVERVIEW"), (Page::Activity, "Activity", ""), (Page::History, "History", ""),
+        for (page, label, group) in [(Page::Home, "Home", "OVERVIEW"), (Page::Activity, "Activity", ""), (Page::Queue, "Queue", ""), (Page::History, "History", ""),
             (Page::Libraries, "Libraries", "MEDIA"), (Page::Settings, "Settings", "APP")] {
             if !group.is_empty() {
                 side = side.child(div().px_4().pt_4().pb_1().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(MUTED)).child(group));
@@ -210,6 +229,7 @@ impl Render for Dashboard {
         let (title, body): (&'static str, AnyElement) = match self.page {
             Page::Home => ("Home", self.home(cx).into_any_element()),
             Page::Activity => ("Activity", self.activity(window, cx).into_any_element()),
+            Page::Queue => ("Queue", self.queue_page(cx).into_any_element()),
             Page::History => ("History", self.history_page(cx).into_any_element()),
             Page::Libraries => ("Libraries", self.libraries(cx).into_any_element()),
             Page::Settings => ("Settings", self.settings(window, cx).into_any_element()),

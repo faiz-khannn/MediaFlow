@@ -68,7 +68,11 @@ impl App {
         };
         if self.apply && !self.auto && matches!(&result, Plan::Review(why) if why.starts_with("new series")) {
             if let Plan::Review(why) = &result { println!("REVIEW      {name}: {why}"); }
-            for line in metadata::report(&m.title) { println!("{line}"); }
+            let (lines, online) = metadata::report(&m.title);
+            for line in lines { println!("{line}"); }
+            let rules = std::env::var_os("APPDATA")
+                .and_then(|d| fs::read_to_string(PathBuf::from(d).join("MediaFlow").join("rules.txt")).ok()).unwrap_or_default();
+            println!("{}", mediaflow::suggest(&name, &metadata::audio_languages(path), online, &rules));
             if let (Some(season), Some(s)) = (season, &self.store) {
                 if let Some(folder) = confirm_series(&m, season, libs)? {
                     s.remember(&key, &folder)?;
@@ -84,6 +88,34 @@ impl App {
                 if !staged && !self.auto && ops::busy(path)? {
                     println!("WAITING     {name}: may still be downloading");
                 } else if self.auto || ask("Move this file? [y/N]")?.eq_ignore_ascii_case("y") {
+                    match ops::apply(path, &to, &self.journal) {
+                        Ok(()) => { println!("MOVED"); return Ok(true); }
+                        Err(e) => println!("FAILED      {name}: {e}"),
+                    }
+                }
+            }
+            Plan::Duplicate(why, to) => {
+                println!("REVIEW      {name}: {why}");
+                // Nothing is replaced: the new copy gets a numbered name.
+                if !self.apply || self.auto { return Ok(false); }
+                // The existing file is either at the destination or named in the reason.
+                let old = if to.exists() { Some(to.clone()) }
+                    else { why.split_once(": ").map(|(_, p)| PathBuf::from(p)).filter(|p| p.is_file()) };
+                if let Some(old) = old {
+                    if ask("Replace the existing file? The old one is kept aside. [y/N]")?.eq_ignore_ascii_case("y") {
+                        let aside = self.work.join("replaced").join(format!("{}-{}", self.stamp, old.file_name().unwrap_or_default().to_string_lossy()));
+                        let done = ops::apply(&old, &aside, &self.journal).and_then(|_| {
+                            ops::apply(path, &to, &self.journal).map_err(|e| { let _ = ops::apply(&aside, &old, &self.journal.with_extension("restore")); e })
+                        });
+                        match done {
+                            Ok(()) => { println!("MOVED"); return Ok(true); }
+                            Err(e) => println!("FAILED      {name}: {e}"),
+                        }
+                        return Ok(false);
+                    }
+                }
+                if ask("Keep both copies? [y/N]")?.eq_ignore_ascii_case("y") {
+                    let to = ops::free_name(&to);
                     match ops::apply(path, &to, &self.journal) {
                         Ok(()) => { println!("MOVED"); return Ok(true); }
                         Err(e) => println!("FAILED      {name}: {e}"),
@@ -114,7 +146,8 @@ impl App {
             other => other?,
         };
         let media: Vec<&String> = entries.iter().filter(|e| archive::is_media(Path::new(e))).collect();
-        for other in entries.iter().filter(|e| !archive::is_media(Path::new(e))) {
+        let nested = entries.iter().filter(|e| archive::is_archive(Path::new(e))).count();
+        for other in entries.iter().filter(|e| !archive::is_media(Path::new(e)) && !archive::is_archive(Path::new(e))) {
             println!("IGNORED     {other}");
         }
         if !self.apply {
@@ -123,6 +156,10 @@ impl App {
         }
         // Unattended, extract only if every media file has a clear destination.
         if self.auto {
+            if nested > 0 {
+                println!("REVIEW      {name}: contains another archive");
+                return Ok(());
+            }
             for e in &media {
                 let file = Path::new(e.as_str());
                 let known = self.known(&file.file_name().unwrap_or_default().to_string_lossy())?;
@@ -132,7 +169,7 @@ impl App {
                 }
             }
         }
-        if media.is_empty() || !(self.auto || ask(&format!("Extract {} media file(s)? [y/N]", media.len()))?.eq_ignore_ascii_case("y")) {
+        if (media.is_empty() && nested == 0) || !(self.auto || ask(&format!("Extract {} media file(s) and {nested} inner archive(s)? [y/N]", media.len()))?.eq_ignore_ascii_case("y")) {
             return Ok(());
         }
         let staging = self.work.join("staging").join(format!("{}-{name}", self.stamp));
@@ -146,17 +183,31 @@ impl App {
                 return Err(e);
             }
         }
-        let (mut dirs, mut moved) = (vec![staging.clone()], 0);
-        while let Some(dir) = dirs.pop() {
-            let mut found = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+        let (mut dirs, mut moved, mut total) = (vec![(staging.clone(), 0)], 0, media.len());
+        while let Some((dir, depth)) = dirs.pop() {
+            let mut found = fs::read_dir(&dir)?.collect::<io::Result<Vec<_>>>()?;
             found.sort_by_key(|f| f.file_name());
             for f in found {
-                let kind = f.file_type()?;
-                if kind.is_dir() { dirs.push(f.path()); }
-                else if kind.is_file() && archive::is_media(&f.path()) && self.handle(&f.path(), true)? { moved += 1; }
+                let (kind, file) = (f.file_type()?, f.path());
+                if kind.is_dir() { dirs.push((file, depth)); }
+                else if kind.is_file() && archive::is_media(&file) {
+                    if self.handle(&file, true)? { moved += 1; }
+                } else if kind.is_file() && archive::is_archive(&file) && !archive::is_continuation(&file) {
+                    // Two levels at most, so an archive cannot unpack itself for ever.
+                    let mut out = file.clone().into_os_string();
+                    out.push(".extracted");
+                    let inside = if depth < 2 { archive::list(&file, &password) } else { Err(io::Error::other("nested too deeply")) };
+                    match inside.and_then(|list| archive::extract(&file, Path::new(&out), &password).map(|_| list)) {
+                        Ok(list) => {
+                            total += list.iter().filter(|e| archive::is_media(Path::new(e))).count();
+                            dirs.push((out.into(), depth + 1));
+                        }
+                        Err(e) => { println!("FAILED      {}: {e}", file.display()); total += 1; }
+                    }
+                }
             }
         }
-        if moved == media.len() {
+        if moved == total && total > 0 {
             // The original archive is kept, never deleted.
             ops::apply(path, &self.work.join("processed").join(format!("{}-{name}", self.stamp)), &self.journal)?;
             println!("DONE        {name} kept in .mediaflow\\processed");
@@ -187,16 +238,44 @@ fn settings() -> io::Result<(PathBuf, Libraries, u64)> {
     }
 }
 
+/// Records every video in the libraries. An unreadable folder leaves the old index in place.
+fn index(store: &store::Store, libs: &Libraries) -> io::Result<usize> {
+    let mut rows = Vec::new();
+    for (root, library) in [(&libs.movies, "movies"), (&libs.turkish, "turkish"), (&libs.other, "other")] {
+        let mut dirs = vec![(root.clone(), 0)];
+        while let Some((dir, depth)) = dirs.pop() {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_dir() {
+                    if depth < 3 { dirs.push((path, depth + 1)); }
+                } else if archive::is_media(&path) {
+                    let found = parse(&entry.file_name().to_string_lossy());
+                    let (season, episode) = match found.kind { Kind::Episode { season, episode } => (season, Some(episode)), _ => (None, None) };
+                    rows.push((path.to_string_lossy().into_owned(), library, normalize(&found.title), season, episode));
+                }
+            }
+        }
+    }
+    store.reindex(&rows)?;
+    Ok(rows.len())
+}
+
 fn main() -> io::Result<()> {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     // Remembered series names: --names lists them, --forget NAME removes one.
-    if a.first().map_or(false, |x| x == "--names" || x == "--forget") {
+    if a.first().map_or(false, |x| ["--names", "--forget", "--queue", "--pause", "--cancel", "--retry", "--index"].contains(&x.as_str())) {
         let base = std::env::var_os("APPDATA").ok_or_else(|| io::Error::other("APPDATA is not set"))?;
         let store = store::Store::open(&PathBuf::from(base).join("MediaFlow").join("mediaflow.db"))?;
-        if a[0] == "--forget" {
-            if let Some(name) = a.get(1) { store.forget(name)?; }
-        } else {
-            for (name, folder) in store.names()? { println!("{name}\t{folder}"); }
+        match (a[0].as_str(), a.get(1)) {
+            ("--forget", Some(name)) => store.forget(name)?,
+            ("--names", _) => for (name, folder) in store.names()? { println!("{name}\t{folder}"); },
+            ("--queue", _) => for (path, status, detail) in store.queue()? { println!("{status}\t{path}\t{detail}"); },
+            ("--pause", Some(path)) => store.queue_set(path, "paused", "")?,
+            ("--cancel", Some(path)) => store.queue_set(path, "cancelled", "")?,
+            ("--retry", Some(path)) => store.queue_set(path, "retry", "")?,
+            ("--index", _) => println!("indexed {} files", index(&store, &settings()?.1)?),
+            _ => return Err(io::Error::other("this command needs a value")),
         }
         return Ok(());
     }
@@ -204,6 +283,13 @@ fn main() -> io::Result<()> {
     let apply = watching || a.iter().any(|x| x == "--apply");
     let undo = a.iter().any(|x| x == "--undo");
     a.retain(|x| x != "--apply" && x != "--undo" && x != "--watch");
+    // --cleanup DAYS deletes processed archives older than that, after asking.
+    let mut cleanup = None;
+    if let Some(i) = a.iter().position(|x| x == "--cleanup") {
+        cleanup = a.get(i + 1).and_then(|d| d.parse::<u128>().ok());
+        if cleanup.is_none() { return Err(io::Error::other("--cleanup needs a number of days")); }
+        a.drain(i..i + 2);
+    }
     let dirs: Vec<PathBuf> = a.iter().map(PathBuf::from).collect();
     let (incoming, libs, saved_wait) = match dirs.as_slice() {
         [] => settings()?,
@@ -217,6 +303,23 @@ fn main() -> io::Result<()> {
     if undo {
         let (done, failed) = ops::undo(&runs)?;
         println!("restored {done}, could not restore {failed}");
+        return Ok(());
+    }
+    if let Some(days) = cleanup {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let mut old = Vec::new();
+        for entry in fs::read_dir(incoming.join(".mediaflow").join("processed"))? {
+            let path = entry?.path();
+            // The name starts with the time the archive was processed.
+            let when = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.split_once('-')).and_then(|(t, _)| t.parse::<u128>().ok());
+            if when.map_or(false, |t| now.saturating_sub(t) >= days.saturating_mul(86_400_000)) {
+                println!("OLD         {}", path.display());
+                old.push(path);
+            }
+        }
+        if !old.is_empty() && ask(&format!("Permanently delete {} archive(s)? [y/N]", old.len()))?.eq_ignore_ascii_case("y") {
+            for path in old { fs::remove_file(path)?; }
+        }
         return Ok(());
     }
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
@@ -233,10 +336,29 @@ fn main() -> io::Result<()> {
         let wait = std::env::var("MEDIAFLOW_WAIT").ok().and_then(|s| s.parse().ok()).unwrap_or(saved_wait);
         let mut tracker = watch::Tracker::new(Duration::from_secs(wait));
         println!("Watching {} (Ctrl+C to stop). REVIEW items wait for --apply.", incoming.display());
+        if let Some(s) = &app.store {
+            if let Err(e) = index(s, &app.libs) { println!("NOTE        library not indexed: {e}"); }
+        }
         loop {
+            // Keep the saved queue in step with Incoming and pick up retry requests.
+            if let (Some(s), Ok(found)) = (&app.store, fs::read_dir(&incoming)) {
+                let files: Vec<String> = found.flatten().filter(|f| f.file_name() != ".mediaflow")
+                    .map(|f| f.path().to_string_lossy().into_owned()).collect();
+                s.queue_sync(&files)?;
+                for (path, status, _) in s.queue()? {
+                    if status == "retry" {
+                        tracker.retry(Path::new(&path));
+                        s.queue_set(&path, "waiting", "")?;
+                    }
+                }
+            }
             match tracker.ready(&incoming) {
                 Err(e) => println!("FAILED      cannot read Incoming: {e}"),
                 Ok(items) => for path in items {
+                    let entry = path.to_string_lossy().into_owned();
+                    if let Some(s) = &app.store {
+                        if s.queue()?.iter().any(|(p, st, _)| *p == entry && (st == "paused" || st == "cancelled")) { continue; }
+                    }
                     // One journal per item, so --undo reverses just the latest one.
                     app.stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
                     app.journal = runs.join(format!("{}.tsv", app.stamp));
@@ -245,6 +367,12 @@ fn main() -> io::Result<()> {
                     } else {
                         app.handle(&path, false).map(|_| ())
                     };
+                    if let (Some(s), true) = (&app.store, path.exists()) {
+                        match &done {
+                            Ok(()) => s.queue_set(&entry, "review", "see Activity")?,
+                            Err(e) => s.queue_set(&entry, "failed", &e.to_string())?,
+                        }
+                    }
                     if let Err(e) = done {
                         println!("FAILED      {}: {e}", path.display());
                         let l = &app.libs;

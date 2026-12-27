@@ -74,8 +74,8 @@ pub fn tray() -> Option<TrayIcon> {
     for (id, label) in [("open", "Open MediaFlow"), ("watch", "Start / stop monitoring"), ("exit", "Exit")] {
         menu.append(&MenuItem::with_id(id, label, true, None)).ok()?;
     }
-    // A plain cyan square, 16 by 16 pixels.
-    let icon = Icon::from_rgba([0x4f, 0xd1, 0xe8, 0xff].repeat(256), 16, 16).ok()?;
+    // The same icon that build.rs embeds in the program (resource 1).
+    let icon = Icon::from_resource(1, Some((32, 32))).ok()?;
     TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false)
         .with_tooltip("MediaFlow").with_icon(icon).build().ok()
 }

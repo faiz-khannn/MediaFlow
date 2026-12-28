@@ -15,6 +15,11 @@ fn kind_of(question: &str) -> &'static str {
     else { "text" }
 }
 
+/// A structured record for the window, on its own line.
+fn event(kind: &str, path: &Path, detail: &str) {
+    if std::env::var_os("MEDIAFLOW_EVENTS").is_some() { println!("@event\t{kind}\t{}\t{detail}", path.display()); }
+}
+
 fn ask(question: &str) -> io::Result<String> {
     println!("{question}");
     if std::env::var_os("MEDIAFLOW_EVENTS").is_some() { println!("@ask {}", kind_of(question)); }
@@ -94,6 +99,7 @@ impl App {
                 }
             }
         }
+        if let Plan::Review(why) | Plan::Duplicate(why, _) = &result { event("review", path, why); }
         match result {
             Plan::Move(to) => {
                 println!("WOULD MOVE  {name} -> {}", to.display());
@@ -172,6 +178,7 @@ impl App {
         if self.auto {
             if nested > 0 {
                 println!("REVIEW      {name}: contains another archive");
+                event("review", path, "contains another archive");
                 return Ok(());
             }
             for e in &media {
@@ -179,6 +186,7 @@ impl App {
                 let known = self.known(&file.file_name().unwrap_or_default().to_string_lossy())?;
                 if !matches!(plan_with(file, &self.libs, known.as_deref())?, Plan::Move(_)) {
                     println!("REVIEW      {name}: {e} needs your decision");
+                    event("review", path, "an entry needs your decision");
                     return Ok(());
                 }
             }
@@ -389,6 +397,7 @@ fn main() -> io::Result<()> {
                     }
                     if let Err(e) = done {
                         println!("FAILED      {}: {e}", path.display());
+                        event("failed", &path, &e.to_string());
                         let l = &app.libs;
                         if ![&l.movies, &l.turkish, &l.other].iter().all(|d| d.is_dir()) { tracker.retry(&path); }
                     }
@@ -397,9 +406,11 @@ fn main() -> io::Result<()> {
             std::thread::sleep(Duration::from_secs(wait.clamp(1, 5)));
         }
     }
-    for entry in fs::read_dir(&incoming)? {
-        let path = entry?.path();
-        if path.file_name().map_or(false, |n| n == ".mediaflow") { continue; }
+    let mut items = fs::read_dir(&incoming)?.map(|e| e.map(|e| e.path())).collect::<io::Result<Vec<_>>>()?;
+    items.retain(|p| p.file_name().map_or(true, |n| n != ".mediaflow"));
+    let total = items.len();
+    for (number, path) in items.into_iter().enumerate() {
+        event("progress", &path, &format!("{}/{total}", number + 1));
         if path.is_file() && archive::is_archive(&path) {
             if let Err(e) = app.archive(&path) { println!("FAILED      {}: {e}", path.display()); }
         } else {

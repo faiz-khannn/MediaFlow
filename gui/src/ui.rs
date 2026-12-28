@@ -1,5 +1,5 @@
 //! Sidebar and screens.
-use super::{data::LABELS, review::Card, Ask, Dashboard, Mode, Page};
+use super::{data::LABELS, records, textbox, review::Card, Ask, Dashboard, Mode, Page};
 use gpui::{div, prelude::*, px, relative, rgb, AnyElement, Context, Div, FontWeight, Stateful, Window};
 
 const BG: u32 = 0x313338;
@@ -58,10 +58,24 @@ fn rows(lines: Vec<String>, empty: &'static str) -> Div {
 
 fn wrap() -> Div { div().flex().flex_wrap().gap_3().items_center() }
 
+/// Glyphs from the icon font that ships with Windows.
+fn icon(page: Page) -> &'static str {
+    match page {
+        Page::Home => "\u{E80F}",
+        Page::Activity => "\u{E9D9}",
+        Page::Queue => "\u{E8FD}",
+        Page::History => "\u{E81C}",
+        Page::Libraries => "\u{E8F1}",
+        Page::Settings => "\u{E713}",
+    }
+}
+
 impl Dashboard {
     fn home(&self, cx: &mut Cx) -> Div {
         let log = self.log.lock().unwrap();
-        let review = log.iter().filter(|l| l.starts_with("REVIEW")).count();
+        let review = log.iter()
+            .filter_map(|l| match records::parse(l) { Some(records::Record::Review { path, .. }) => Some(path), _ => None })
+            .collect::<std::collections::HashSet<_>>().len();
         drop(log);
         let lib = &self.library;
         let watching = self.mode == Mode::Watch;
@@ -111,13 +125,24 @@ impl Dashboard {
                     .child(button("no", "No", GREY, cx, |this| this.answer("n"))),
                 _ => {
                     window.focus(&self.focus);
-                    let shown = if ask == Ask::Password { "*".repeat(self.typed.chars().count()) } else { self.typed.clone() };
+                    let shown = textbox::shown(&self.typed, self.cursor, ask == Ask::Password);
                     wrap()
-                        .child(div().min_w(px(320.)).px_3().py_2().rounded_md().border_1().border_color(rgb(CYAN)).child(format!("{shown}|")))
+                        .child(div().min_w(px(320.)).px_3().py_2().rounded_md().border_1().border_color(rgb(CYAN)).child(shown))
                         .child(button("ok", "OK (Enter)", BLUE, cx, |this| { let text = this.typed.clone(); this.answer(&text); }))
                 }
             };
             page = page.child(div().flex().flex_col().gap_2().p_4().rounded_lg().bg(rgb(0x1d2a3a)).child(question).child(row));
+        }
+        // Overall progress through Incoming while a preview or review runs.
+        let progress = self.log.lock().unwrap().iter().rev().find_map(|l| match records::parse(l) {
+            Some(records::Record::Progress { done, total }) if total > 0 => Some((done, total)),
+            _ => None,
+        });
+        if let (Some((done, total)), true) = (progress, self.mode != Mode::Off) {
+            page = page.child(div().flex().flex_col().gap_1()
+                .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Item {done} of {total}")))
+                .child(div().h(px(6.)).rounded_full().bg(rgb(DEEP))
+                    .child(div().h(px(6.)).rounded_full().bg(rgb(BLUE)).w(relative(done as f32 / total as f32)))));
         }
         let lines = self.log.lock().unwrap().iter().rev().cloned().collect();
         page.child(rows(lines, "No activity yet."))
@@ -170,7 +195,7 @@ impl Dashboard {
                 .child(button("c-other", "Other series", tint(self.choice == Some(false)), cx, |this| this.choice = Some(false))))
             .child(block("ONLINE MATCHES").children(matches.into_iter().map(|m| div().child(m))))
             .child(block("FOLDER NAME (type to change)")
-                .child(div().px_3().py_2().rounded_md().bg(rgb(DEEP)).border_1().border_color(rgb(CYAN)).child(format!("{}|", self.folder)))
+                .child(div().px_3().py_2().rounded_md().bg(rgb(DEEP)).border_1().border_color(rgb(CYAN)).child(textbox::shown(&self.folder, self.cursor, false)))
                 .child(div().text_sm().text_color(rgb(MUTED)).child(destination)))
             .child(wrap().justify_end()
                 .child(button("c-skip", "Skip for now", GREY, cx, |this| this.answer("")))
@@ -219,11 +244,20 @@ impl Dashboard {
                     .border_color(rgb(if active { CYAN } else { GREY }))
                     // The API key is never drawn.
                     .child({
-                        let shown = if i == 6 { "*".repeat(value.chars().count()) } else { value.clone() };
-                        if active { format!("{shown}|") } else { shown }
+                        let mask = i == 6;
+                        if active { textbox::shown(value, self.cursor, mask) }
+                        else if mask { "*".repeat(value.chars().count()) }
+                        else { value.clone() }
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| { this.selected = i; cx.notify(); })),
+                    .on_click(cx.listener(move |this, _, _, cx| { this.selected = i; this.cursor = usize::MAX; cx.notify(); })),
             );
+            if i < 4 {
+                // The first four fields are folders.
+                form = form.child(wrap().child(
+                    div().id(("browse", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child("Browse...")
+                        .on_click(cx.listener(move |this, _, _, cx| this.browse(i, cx))),
+                ));
+            }
         }
         let tray = if self.opts.tray { "System tray icon: ON" } else { "System tray icon: OFF" };
         let notify = if self.opts.notify { "Notifications: ON" } else { "Notifications: OFF" };
@@ -258,7 +292,7 @@ impl Render for Dashboard {
             let mut item = div().id(label).mx_2().px_2().py_1().flex().items_center().gap_2().rounded_md().cursor_pointer()
                 .text_color(rgb(if active { 0xffffff } else { MUTED }))
                 .hover(|s| s.bg(rgb(HOVER)))
-                .child(div().text_color(rgb(MUTED)).child("#"))
+                .child(div().w(px(20.)).font_family("Segoe MDL2 Assets").text_color(rgb(MUTED)).child(icon(page)))
                 .child(div().flex_1().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| { this.goto(page); cx.notify(); }));
             if page == Page::Activity && asking {

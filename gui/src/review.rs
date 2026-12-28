@@ -45,6 +45,7 @@ impl Dashboard {
                         else if card.suggestion.starts_with("Other series") { Some(false) }
                         else { None };
                     self.folder = card.title;
+                    self.cursor = usize::MAX;
                     self.card_file = card.file;
                     // A new item never inherits an earlier confirmation.
                     self.pending = None;

@@ -70,7 +70,15 @@ pub fn apply(from: &Path, to: &Path, journal: &Path) -> io::Result<()> {
     let mut log = OpenOptions::new().create(true).append(true).open(journal)?;
     writeln!(log, "{a}\t{b}")?;
     log.sync_all()?;
-    rename_new(from, to)
+    let done = rename_new(from, to);
+    // Moves into MediaFlow's own folder are housekeeping, so they are not reported.
+    if std::env::var_os("MEDIAFLOW_EVENTS").is_some() && !to.components().any(|c| c.as_os_str() == ".mediaflow") {
+        match &done {
+            Ok(()) => println!("@event\tmoved\t{a}\t{b}"),
+            Err(e) => println!("@event\tfailed\t{a}\t{e}"),
+        }
+    }
+    done
 }
 
 /// Reverses the newest journal in `dir`. Returns (files restored, files that could not be).

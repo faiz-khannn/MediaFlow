@@ -1,0 +1,106 @@
+//! Runs the real engine against throwaway folders.
+use std::{fs, io::Write, path::PathBuf, process::{Command, Stdio}, time::{Duration, SystemTime}};
+
+struct Sandbox(PathBuf);
+
+impl Sandbox {
+    fn new(name: &str) -> Sandbox {
+        let root = std::env::temp_dir().join(format!("mf-e2e-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["in", "mm", "tv", "mtv/NMD/S01"] { fs::create_dir_all(root.join(d)).unwrap(); }
+        Sandbox(root)
+    }
+    /// Creates a file old enough not to look like an unfinished download.
+    fn file(&self, path: &str, text: &str) {
+        let mut f = fs::File::create(self.0.join(path)).unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    }
+    fn has(&self, path: &str) -> bool { self.0.join(path).exists() }
+    fn run(&self, flags: &[&str], answers: &str) -> (bool, String) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mediaflow"))
+            .args(flags).args(["in", "mm", "tv", "mtv"].map(|d| self.0.join(d)))
+            .env("MEDIAFLOW_EVENTS", "1")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(answers.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+
+#[test]
+fn movie_and_episode_move_and_are_recorded() {
+    let s = Sandbox::new("move");
+    for f in ["in/Film.2020.mkv", "in/Film.2020.srt", "in/NMD.S01E02.mkv"] { s.file(f, "x"); }
+    let (ok, out) = s.run(&["--apply"], "y\ny\ny\n");
+    assert!(ok, "{out}");
+    assert!(s.has("mm/Film (2020)/Film.2020.mkv") && s.has("mm/Film (2020)/Film.2020.srt"));
+    assert!(s.has("mtv/NMD/S01/NMD.S01E02.mkv"));
+    assert_eq!(out.matches("@event\tmoved\t").count(), 3, "{out}");
+}
+
+#[test]
+fn preview_changes_nothing_and_new_series_needs_review() {
+    let s = Sandbox::new("preview");
+    for f in ["in/BCV.S01E01.mkv", "in/Film.2020.mkv", "in/Half.2021.mkv.part"] { s.file(f, "x"); }
+    let (ok, out) = s.run(&[], "");
+    assert!(ok, "{out}");
+    assert!(s.has("in/BCV.S01E01.mkv") && s.has("in/Film.2020.mkv") && !s.has("mm/Film (2020)"));
+    assert!(out.contains("@event\treview\t"), "{out}");
+}
+
+#[test]
+fn a_duplicate_is_never_overwritten() {
+    let s = Sandbox::new("dup");
+    s.file("mtv/NMD/S01/NMD.S01E01.mkv", "old");
+    s.file("in/NMD.S01E01.mkv", "new");
+    // Declines both "replace" and "keep both".
+    let (ok, out) = s.run(&["--apply"], "n\nn\n");
+    assert!(ok, "{out}");
+    assert_eq!(fs::read_to_string(s.0.join("mtv/NMD/S01/NMD.S01E01.mkv")).unwrap(), "old");
+    assert!(s.has("in/NMD.S01E01.mkv"));
+}
+
+#[test]
+fn a_missing_library_moves_nothing() {
+    let s = Sandbox::new("missing");
+    s.file("in/Film.2020.mkv", "x");
+    fs::remove_dir_all(s.0.join("mm")).unwrap();
+    let (ok, _) = s.run(&["--apply"], "y\n");
+    assert!(!ok);
+    assert!(s.has("in/Film.2020.mkv") && !s.has("mm"));
+}
+
+#[test]
+fn an_unfinished_download_is_left_alone() {
+    let s = Sandbox::new("partial");
+    s.file("in/Film.2020.mkv", "x");
+    s.file("in/Film.2020.mkv.part", "x");
+    let (ok, out) = s.run(&["--apply"], "y\n");
+    assert!(ok, "{out}");
+    assert!(s.has("in/Film.2020.mkv") && !s.has("mm/Film (2020)"));
+}
+
+#[test]
+fn an_unclear_season_goes_to_review() {
+    let s = Sandbox::new("season");
+    fs::create_dir_all(s.0.join("mtv/NMD/S02")).unwrap();
+    s.file("in/NMD.E05.mkv", "x");
+    let (ok, out) = s.run(&["--apply"], "y\n");
+    assert!(ok, "{out}");
+    assert!(s.has("in/NMD.E05.mkv") && out.contains("@event\treview\t"), "{out}");
+}
+
+#[test]
+fn undo_puts_the_file_back() {
+    let s = Sandbox::new("undo");
+    s.file("in/Film.2020.mkv", "x");
+    s.run(&["--apply"], "y\n");
+    assert!(!s.has("in/Film.2020.mkv"));
+    let (ok, out) = s.run(&["--undo"], "");
+    assert!(ok && s.has("in/Film.2020.mkv"), "{out}");
+}

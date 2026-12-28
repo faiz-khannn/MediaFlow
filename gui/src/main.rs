@@ -2,8 +2,10 @@
 //! Window state and engine control. Drawing is in ui.rs.
 mod data;
 mod emby;
+mod records;
 mod review;
 mod system;
+mod textbox;
 mod ui;
 use data::{load_history, load_settings, save_settings, scan, Library};
 use gpui::{prelude::*, px, size, App, Application, Bounds, Context, FocusHandle, KeyDownEvent, Window, WindowBounds, WindowOptions};
@@ -35,20 +37,19 @@ struct Dashboard {
     fields: Vec<String>, selected: usize, message: String, history: Vec<String>, library: Library, names: Vec<(String, String)>, queue: Vec<(String, String)>,
     moved: Arc<AtomicBool>, refresh_at: Option<Instant>, emby_status: emby::Status,
     folder: String, choice: Option<bool>, card_file: String, pending: Option<String>,
+    cursor: usize,
     opts: system::Options, alerts: Arc<AtomicBool>, tray: Option<TrayIcon>, hwnd: isize, autostart: bool, start_hidden: bool,
 }
 
 /// `alerts` is set for the monitoring run only; the flag follows the notification switch.
 fn collect(source: impl Read + Send + 'static, log: Log, alerts: Option<Arc<AtomicBool>>, moved: Arc<AtomicBool>) {
     thread::spawn(move || {
-        let mut planned = String::new();
         for line in BufReader::new(source).lines().map_while(Result::ok) {
             if alerts.as_ref().map_or(false, |a| a.load(Ordering::Relaxed)) {
-                if line.starts_with("WOULD MOVE") { planned = line.clone(); }
-                else if line == "MOVED" { system::notify(&planned.replacen("WOULD MOVE", "Moved", 1)); }
-                else if line.starts_with("REVIEW") || line.starts_with("FAILED") { system::notify(&line); }
+                if let Some(record) = records::parse(&line) { system::notify(&record.notice()); }
             }
-            if line == "MOVED" || (line.starts_with("restored ") && !line.starts_with("restored 0")) {
+            if matches!(records::parse(&line), Some(records::Record::Moved { .. }))
+                || (line.starts_with("restored ") && !line.starts_with("restored 0")) {
                 moved.store(true, Ordering::Relaxed);
             }
             data::write_log(&line);
@@ -72,6 +73,7 @@ impl Dashboard {
             let (url, key) = emby::load();
             self.fields.extend([url, key]);
             self.selected = 0;
+            self.cursor = usize::MAX;
             self.emby_status.lock().unwrap().clear();
         }
         self.refresh();
@@ -196,18 +198,32 @@ impl Dashboard {
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Settings {
-            if let Some(field) = self.fields.get_mut(self.selected) { edit(field, event, cx); }
+            if let Some(field) = self.fields.get_mut(self.selected) { edit(field, &mut self.cursor, event, cx); }
         } else if self.page == Page::Activity && self.question().0 == Ask::Category {
-            edit(&mut self.folder, event, cx);
+            edit(&mut self.folder, &mut self.cursor, event, cx);
         } else if self.page == Page::Activity && matches!(self.question().0, Ask::Text | Ask::Password) {
             if event.keystroke.key == "enter" {
                 let text = self.typed.clone();
                 self.answer(&text);
             } else {
-                edit(&mut self.typed, event, cx);
+                edit(&mut self.typed, &mut self.cursor, event, cx);
             }
         }
         cx.notify();
+    }
+
+    /// Opens the Windows folder dialog and puts the choice into a settings field.
+    fn browse(&mut self, index: usize, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.page == Page::Settings {
+                    if let Some(field) = this.fields.get_mut(index) { *field = folder.path().display().to_string(); this.cursor = usize::MAX; }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_tray(&mut self) {
@@ -244,17 +260,10 @@ impl Dashboard {
     }
 }
 
-fn edit(text: &mut String, event: &KeyDownEvent, cx: &App) {
+fn edit(text: &mut String, cursor: &mut usize, event: &KeyDownEvent, cx: &App) {
     let key = &event.keystroke;
-    if key.key == "backspace" {
-        text.pop();
-    } else if key.modifiers.control && key.key == "v" {
-        if let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) {
-            text.push_str(clip.lines().next().unwrap_or(""));
-        }
-    } else if let Some(c) = &key.key_char {
-        if !c.chars().any(char::is_control) { text.push_str(c); }
-    }
+    let clipboard = cx.read_from_clipboard().and_then(|c| c.text());
+    textbox::edit(text, cursor, &key.key, key.key_char.as_deref(), key.modifiers.control, clipboard);
 }
 
 impl Drop for Dashboard {
@@ -299,6 +308,7 @@ fn main() {
                     history: Vec::new(), library: Library::default(), names: Vec::new(), queue: Vec::new(),
                     moved: Arc::default(), refresh_at: None, emby_status: Arc::default(),
                     folder: String::new(), choice: None, card_file: String::new(), pending: None,
+                    cursor: 0,
                     opts, alerts: Arc::new(AtomicBool::new(opts.notify)), tray: if opts.tray { system::tray() } else { None },
                     hwnd, autostart: system::autostart(), start_hidden: std::env::args().any(|a| a == "--tray"),
                 };

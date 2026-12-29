@@ -9,6 +9,17 @@ fn settings_file() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("MediaFlow").join("settings.txt")
 }
 
+pub fn first_run() -> bool { !settings_file().exists() }
+
+/// Whether 7-Zip and FFprobe can be found. Both are optional.
+pub fn tools() -> (bool, bool) {
+    let runs = |program: &str, flag: &str| {
+        crate::system::hidden(&mut std::process::Command::new(program)).arg(flag).output().is_ok()
+    };
+    let zip = Path::new(r"C:\Program Files\7-Zip\7z.exe").exists() || runs("7z", "i");
+    (zip, runs("ffprobe", "-version"))
+}
+
 pub fn load_settings() -> Vec<String> {
     let text = fs::read_to_string(settings_file()).unwrap_or_default();
     let lines: Vec<String> = text.lines().map(String::from).collect();

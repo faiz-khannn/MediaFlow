@@ -286,7 +286,7 @@ fn index(store: &store::Store, libs: &Libraries) -> io::Result<usize> {
 fn main() -> io::Result<()> {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     // Remembered series names: --names lists them, --forget NAME removes one.
-    if a.first().map_or(false, |x| ["--names", "--forget", "--queue", "--pause", "--cancel", "--retry", "--index"].contains(&x.as_str())) {
+    if a.first().map_or(false, |x| ["--names", "--forget", "--queue", "--pause", "--cancel", "--retry", "--index", "--search", "--remember"].contains(&x.as_str())) {
         let base = std::env::var_os("APPDATA").ok_or_else(|| io::Error::other("APPDATA is not set"))?;
         let store = store::Store::open(&PathBuf::from(base).join("MediaFlow").join("mediaflow.db"))?;
         match (a[0].as_str(), a.get(1)) {
@@ -297,6 +297,16 @@ fn main() -> io::Result<()> {
             ("--cancel", Some(path)) => store.queue_set(path, "cancelled", "")?,
             ("--retry", Some(path)) => store.queue_set(path, "retry", "")?,
             ("--index", _) => println!("indexed {} files", index(&store, &settings()?.1)?),
+            ("--search", Some(title)) => for line in metadata::report(title).0 { println!("{line}"); },
+            ("--remember", Some(name)) => {
+                // Only a folder directly inside one of the two series libraries may be remembered.
+                let libs = settings()?.1;
+                let folder = a.get(2).map(PathBuf::from)
+                    .filter(|f| f.is_dir() && [Some(libs.turkish.as_path()), Some(libs.other.as_path())].contains(&f.parent()))
+                    .ok_or_else(|| io::Error::other("not a folder in a series library"))?;
+                store.remember(name, &folder)?;
+                println!("saved");
+            }
             _ => return Err(io::Error::other("this command needs a value")),
         }
         return Ok(());

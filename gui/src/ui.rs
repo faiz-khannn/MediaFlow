@@ -67,39 +67,95 @@ fn icon(page: Page) -> &'static str {
         Page::History => "\u{E81C}",
         Page::Libraries => "\u{E8F1}",
         Page::Settings => "\u{E713}",
+        Page::Setup => "\u{E90F}",
     }
 }
 
 impl Dashboard {
     fn home(&self, cx: &mut Cx) -> Div {
-        let log = self.log.lock().unwrap();
-        let review = log.iter()
-            .filter_map(|l| match records::parse(l) { Some(records::Record::Review { path, .. }) => Some(path), _ => None })
-            .collect::<std::collections::HashSet<_>>().len();
-        drop(log);
+        let review = {
+            let log = self.log.lock().unwrap();
+            log.iter()
+                .filter_map(|l| match records::parse(l) { Some(records::Record::Review { path, .. }) => Some(path), _ => None })
+                .collect::<std::collections::HashSet<_>>().len()
+        };
         let lib = &self.library;
         let watching = self.mode == Mode::Watch;
         let episodes: usize = lib.series.iter().map(|s| s.episodes).sum();
         let moved = self.history.iter().filter(|l| l.contains("| moved |")).count();
-        let summary = match (watching, review) {
-            (true, 0) => "Watching. Nothing needs you.".to_string(),
-            (true, n) => format!("Watching. {n} item(s) need you."),
-            (false, _) => "Monitoring is off.".to_string(),
-        };
-        div().flex().flex_col().gap_4()
-            .child(div().text_xl().child(summary))
-            .child(wrap()
-                .child(button("h-watch", if watching { "Stop monitoring" } else { "Start monitoring" }, BLUE, cx, |this| this.toggle_watch()))
-                .child(div().text_color(rgb(MUTED)).child("Monitoring moves recognised files without asking.")))
-            .children(lib.problem.clone())
-            .child(wrap()
+        let hero = div().flex().flex_wrap().items_center().gap_4().p_6().rounded_lg().bg(rgb(CARD))
+            .child(div().w(px(14.)).h(px(14.)).rounded_full().bg(rgb(if watching { GREEN } else { GREY })))
+            .child(div().flex_1().min_w(px(240.)).flex().flex_col().gap_1()
+                .child(div().text_2xl().font_weight(FontWeight::BOLD).child(if watching { "Watching for downloads" } else { "Monitoring is off" }))
+                .child(div().text_sm().text_color(rgb(MUTED)).child("Recognised files are moved without asking. New series always wait for you.")))
+            .child(button("h-watch", if watching { "Stop monitoring" } else { "Start monitoring" }, if watching { GREY } else { BLUE }, cx, |this| this.toggle_watch()));
+        let mut page = div().flex().flex_col().gap_4().child(hero).children(lib.problem.clone());
+        if review > 0 {
+            page = page.child(div().flex().flex_wrap().items_center().gap_4().p_4().rounded_lg().border_1().border_color(rgb(YELLOW))
+                .child(div().flex_1().child(format!("{review} item(s) need you")))
+                .child(button("h-review", "Review now", BLUE, cx, |this| { this.goto(Page::Activity); this.start(Mode::Review); })));
+        }
+        // History lines are "age | state | name -> destination".
+        let recent = self.history.iter().take(5).filter_map(|line| {
+            let mut part = line.splitn(3, " | ");
+            let (age, state, files) = (part.next()?, part.next()?, part.next()?);
+            let (name, to) = files.split_once(" -> ")?;
+            let folder = std::path::Path::new(to).parent()?.file_name()?.to_string_lossy().into_owned();
+            Some(div().flex().items_center().gap_3().p_3().rounded_lg().bg(rgb(CARD))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(name.to_string())
+                    .child(div().text_sm().text_color(rgb(MUTED)).child(format!("{state} · {folder}"))))
+                .child(div().text_sm().text_color(rgb(MUTED)).child(age.to_string())))
+        }).collect::<Vec<_>>();
+        let empty = recent.is_empty();
+        page.child(wrap()
                 .child(card("Movies", lib.movies.to_string()))
                 .child(card("Series", lib.series.len().to_string()))
                 .child(card("Episodes", episodes.to_string()))
-                .child(card("Files organized", moved.to_string()))
-                .child(card("Waiting for review", review.to_string())))
-            .child("Recent activity")
-            .child(rows(self.history.iter().take(5).cloned().collect(), "Nothing has been moved yet."))
+                .child(card("Files organized", moved.to_string())))
+            .child(div().font_weight(FontWeight::BOLD).child("Recently organized"))
+            .children(recent)
+            .children(empty.then(|| div().text_color(rgb(MUTED)).child("Nothing has been moved yet.")))
+    }
+
+    /// One editable setting. The first four are folders and get a Browse button.
+    fn field(&self, i: usize, cx: &mut Cx) -> Div {
+        let value = self.fields.get(i).cloned().unwrap_or_default();
+        let active = i == self.selected;
+        // The API key is never drawn.
+        let mask = i == 6;
+        let shown = if active { textbox::shown(&value, self.cursor, mask) } else if mask { "*".repeat(value.chars().count()) } else { value };
+        let mut row = div().flex().flex_col().gap_1().child(LABELS[i]).child(
+            div().id(("field", i)).px_3().py_2().rounded_md().bg(rgb(DEEP)).border_1()
+                .border_color(rgb(if active { CYAN } else { GREY })).child(shown)
+                .on_click(cx.listener(move |this, _, _, cx| { this.selected = i; this.cursor = usize::MAX; cx.notify(); })),
+        );
+        if i < 4 {
+            row = row.child(wrap().child(
+                div().id(("browse", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child("Browse...")
+                    .on_click(cx.listener(move |this, _, _, cx| this.browse(i, cx))),
+            ));
+        }
+        row
+    }
+
+    fn setup(&self, window: &mut Window, cx: &mut Cx) -> Div {
+        window.focus(&self.focus);
+        let (zip, probe) = self.tools;
+        let tool = |found: bool, name: &str, use_for: &str| div().flex().gap_3().items_center()
+            .child(div().w(px(10.)).h(px(10.)).rounded_full().bg(rgb(if found { GREEN } else { YELLOW })))
+            .child(format!("{name}: {} ({use_for})", if found { "found" } else { "not found, optional" }));
+        let mut page = div().flex().flex_col().gap_4()
+            .child(div().text_2xl().font_weight(FontWeight::BOLD).child("Welcome to MediaFlow"))
+            .child(div().text_color(rgb(MUTED)).child("Check your folders. Nothing moves during setup."));
+        for i in 0..4 { page = page.child(self.field(i, cx)); }
+        page.child(tool(zip, "7-Zip", "opens archives"))
+            .child(tool(probe, "FFprobe", "reads audio language"))
+            .child(wrap()
+                .child(button("s-create", "Create incoming folder", GREY, cx, |this| this.create_incoming()))
+                .child(button("s-check", "Check tools again", GREY, cx, |this| this.tools = super::data::tools()))
+                .child(button("s-finish", "Save and preview", BLUE, cx, |this| this.finish_setup())))
+            .child(self.message.clone())
     }
 
     fn activity(&self, window: &mut Window, cx: &mut Cx) -> Div {
@@ -184,6 +240,10 @@ impl Dashboard {
             Some(turkish) => format!("{}\\{folder}\\{}", if turkish { &card.turkish_root } else { &card.other_root },
                 card.season.map_or("(season is asked next)".to_string(), |s| format!("S{s:02}"))),
         };
+        let match_rows = matches.into_iter().enumerate().map(|(i, m)| {
+            div().id(("match", i)).px_2().py_1().rounded_md().cursor_pointer().hover(|s| s.bg(rgb(HOVER))).child(m)
+                .on_click(cx.listener(move |this, _, _, cx| { this.pick_match(i); cx.notify(); }))
+        }).collect::<Vec<_>>();
         let tint = |on: bool| if on { BLUE } else { GREY };
         div().flex().flex_col().gap_3()
             .child(div().text_xl().font_weight(FontWeight::BOLD).child("New series found"))
@@ -193,10 +253,14 @@ impl Dashboard {
             .child(wrap()
                 .child(button("c-tr", "Turkish series", tint(self.choice == Some(true)), cx, |this| this.choice = Some(true)))
                 .child(button("c-other", "Other series", tint(self.choice == Some(false)), cx, |this| this.choice = Some(false))))
-            .child(block("ONLINE MATCHES").children(matches.into_iter().map(|m| div().child(m))))
+            .child(block("ONLINE MATCHES (click one to use it)").children(match_rows))
             .child(block("FOLDER NAME (type to change)")
                 .child(div().px_3().py_2().rounded_md().bg(rgb(DEEP)).border_1().border_color(rgb(CYAN)).child(textbox::shown(&self.folder, self.cursor, false)))
                 .child(div().text_sm().text_color(rgb(MUTED)).child(destination)))
+            .child(wrap()
+                .child(button("c-search", "Search online for this name", GREY, cx, |this| this.search_online()))
+                .child(div().id("c-existing").px_4().py_2().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child("Use an existing folder...")
+                    .on_click(cx.listener(|this, _, _, cx| this.use_existing(cx)))))
             .child(wrap().justify_end()
                 .child(button("c-skip", "Skip for now", GREY, cx, |this| this.answer("")))
                 .child(button("c-ok", "Confirm and move", if self.choice.is_some() { GREEN } else { GREY }, cx, |this| this.confirm_card())))
@@ -225,11 +289,14 @@ impl Dashboard {
             .child(rows(group(true), "No series found."))
             .child("Other series")
             .child(rows(group(false), "No series found."))
-            .child("Remembered names (Forget makes MediaFlow ask again)")
+            .child("Remembered names")
+            .child(self.message.clone())
             .children(self.names.iter().enumerate().map(|(i, (name, folder))| {
                 wrap()
                     .child(div().id(("forget", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().child("Forget")
                         .on_click(cx.listener(move |this, _, _, cx| { this.forget(i); cx.notify(); })))
+                    .child(div().id(("change", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().child("Change folder...")
+                        .on_click(cx.listener(move |this, _, _, cx| this.change_folder(i, cx))))
                     .child(format!("{} -> {folder}", name.trim()))
             }).collect::<Vec<_>>())
     }
@@ -237,28 +304,7 @@ impl Dashboard {
     fn settings(&self, window: &mut Window, cx: &mut Cx) -> Div {
         window.focus(&self.focus);
         let mut form = div().flex().flex_col().gap_2();
-        for (i, value) in self.fields.iter().enumerate() {
-            let active = i == self.selected;
-            form = form.child(LABELS[i]).child(
-                div().id(("field", i)).px_3().py_2().rounded_md().bg(rgb(CARD)).border_1()
-                    .border_color(rgb(if active { CYAN } else { GREY }))
-                    // The API key is never drawn.
-                    .child({
-                        let mask = i == 6;
-                        if active { textbox::shown(value, self.cursor, mask) }
-                        else if mask { "*".repeat(value.chars().count()) }
-                        else { value.clone() }
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| { this.selected = i; this.cursor = usize::MAX; cx.notify(); })),
-            );
-            if i < 4 {
-                // The first four fields are folders.
-                form = form.child(wrap().child(
-                    div().id(("browse", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child("Browse...")
-                        .on_click(cx.listener(move |this, _, _, cx| this.browse(i, cx))),
-                ));
-            }
-        }
+        for i in 0..self.fields.len() { form = form.child(self.field(i, cx)); }
         let tray = if self.opts.tray { "System tray icon: ON" } else { "System tray icon: OFF" };
         let notify = if self.opts.notify { "Notifications: ON" } else { "Notifications: OFF" };
         let start = if self.autostart { "Start with Windows: ON" } else { "Start with Windows: OFF" };
@@ -284,7 +330,7 @@ impl Render for Dashboard {
             .child(div().h(px(48.)).flex().items_center().px_4().border_b_1().border_color(rgb(DEEP))
                 .font_weight(FontWeight::BOLD).child("MediaFlow"));
         for (page, label, group) in [(Page::Home, "Home", "OVERVIEW"), (Page::Activity, "Activity", ""), (Page::Queue, "Queue", ""), (Page::History, "History", ""),
-            (Page::Libraries, "Libraries", "MEDIA"), (Page::Settings, "Settings", "APP")] {
+            (Page::Libraries, "Libraries", "MEDIA"), (Page::Settings, "Settings", "APP"), (Page::Setup, "Setup", "")] {
             if !group.is_empty() {
                 side = side.child(div().px_4().pt_4().pb_1().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(MUTED)).child(group));
             }
@@ -322,6 +368,7 @@ impl Render for Dashboard {
             Page::Queue => ("Queue", self.queue_page(cx).into_any_element()),
             Page::History => ("History", self.history_page(cx).into_any_element()),
             Page::Libraries => ("Libraries", self.libraries(cx).into_any_element()),
+            Page::Setup => ("Setup", self.setup(window, cx).into_any_element()),
             Page::Settings => ("Settings", self.settings(window, cx).into_any_element()),
         };
 

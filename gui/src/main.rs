@@ -30,7 +30,7 @@ enum Mode { Off, Watch, Preview, Review, Undo }
 enum Ask { Nothing, Category, YesNo, Text, Password }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Home, Activity, Queue, History, Libraries, Settings }
+enum Page { Home, Activity, Queue, History, Libraries, Settings, Setup }
 
 struct Dashboard {
     page: Page, log: Log, child: Option<Child>, mode: Mode, typed: String, focus: FocusHandle, confirm_undo: bool,
@@ -38,6 +38,8 @@ struct Dashboard {
     moved: Arc<AtomicBool>, refresh_at: Option<Instant>, emby_status: emby::Status,
     folder: String, choice: Option<bool>, card_file: String, pending: Option<String>,
     cursor: usize,
+    tools: (bool, bool),
+    searched: Arc<Mutex<Vec<String>>>,
     opts: system::Options, alerts: Arc<AtomicBool>, tray: Option<TrayIcon>, hwnd: isize, autostart: bool, start_hidden: bool,
 }
 
@@ -68,7 +70,8 @@ impl Dashboard {
         self.page = page;
         self.confirm_undo = false;
         self.message.clear();
-        if page == Page::Settings {
+        if matches!(page, Page::Settings | Page::Setup) {
+            if page == Page::Setup { self.tools = data::tools(); }
             self.fields = load_settings();
             let (url, key) = emby::load();
             self.fields.extend([url, key]);
@@ -166,7 +169,7 @@ impl Dashboard {
 
     /// Asks Emby to scan once moves have settled, or as soon as the engine exits.
     fn emby_tick(&mut self) {
-        if self.moved.swap(false, Ordering::Relaxed) { self.refresh_at = Some(Instant::now() + Duration::from_secs(30)); }
+        if self.moved.swap(false, Ordering::Relaxed) { self.refresh_at = Some(Instant::now() + Duration::from_secs(30)); self.refresh(); }
         if self.refresh_at.map_or(false, |t| Instant::now() >= t || self.child.is_none()) {
             self.refresh_at = None;
             emby::refresh(self.emby_status.clone());
@@ -197,7 +200,7 @@ impl Dashboard {
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.page == Page::Settings {
+        if matches!(self.page, Page::Settings | Page::Setup) {
             if let Some(field) = self.fields.get_mut(self.selected) { edit(field, &mut self.cursor, event, cx); }
         } else if self.page == Page::Activity && self.question().0 == Ask::Category {
             edit(&mut self.folder, &mut self.cursor, event, cx);
@@ -217,13 +220,42 @@ impl Dashboard {
         cx.spawn(async move |this, cx| {
             let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else { return };
             let _ = this.update(cx, |this, cx| {
-                if this.page == Page::Settings {
+                if matches!(this.page, Page::Settings | Page::Setup) {
                     if let Some(field) = this.fields.get_mut(index) { *field = folder.path().display().to_string(); this.cursor = usize::MAX; }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Points a remembered series name at a different series folder.
+    fn change_folder(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some((name, _)) = self.names.get(index).cloned() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else { return };
+            let path = folder.path().display().to_string();
+            let _ = this.update(cx, |this, cx| {
+                let saved = !Self::engine_output(&["--remember", &name, &path]).is_empty();
+                this.refresh();
+                this.message = if saved { "Saved.".into() } else { "Pick a folder directly inside the Turkish or Other series folder.".into() };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn create_incoming(&mut self) {
+        let folder = std::path::PathBuf::from(self.fields.first().cloned().unwrap_or_default());
+        self.message = if !folder.is_absolute() { "Enter a full folder path first.".into() }
+            else { std::fs::create_dir_all(&folder).map_or_else(|e| e.to_string(), |_| "Incoming folder is ready.".into()) };
+    }
+
+    fn finish_setup(&mut self) {
+        match save_settings(&self.fields[..5]) {
+            Ok(()) => { self.goto(Page::Activity); self.start(Mode::Preview); }
+            Err(e) => self.message = e,
+        }
     }
 
     fn toggle_tray(&mut self) {
@@ -309,10 +341,17 @@ fn main() {
                     moved: Arc::default(), refresh_at: None, emby_status: Arc::default(),
                     folder: String::new(), choice: None, card_file: String::new(), pending: None,
                     cursor: 0,
+                    tools: (false, false),
+                    searched: Arc::default(),
                     opts, alerts: Arc::new(AtomicBool::new(opts.notify)), tray: if opts.tray { system::tray() } else { None },
                     hwnd, autostart: system::autostart(), start_hidden: std::env::args().any(|a| a == "--tray"),
                 };
                 this.refresh();
+                // First run: show setup and start nothing by itself.
+                if data::first_run() {
+                    this.goto(Page::Setup);
+                    this.start_hidden = false;
+                }
                 this
             });
             // With the tray icon on, the close button hides the window instead of quitting.

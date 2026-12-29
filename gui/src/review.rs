@@ -24,9 +24,55 @@ impl Dashboard {
         Some(Card {
             file: f[1].into(), title: f[2].into(), season: f[3].parse().ok(), episode: f[4].parse().ok()?,
             turkish_root: f[5].into(), other_root: f[6].into(),
-            matches: after.iter().filter_map(|l| l.strip_prefix("MATCH       ")).map(String::from).collect(),
+            matches: {
+                // A manual search replaces what the automatic lookup found.
+                let found = self.searched.lock().unwrap();
+                let source = if found.is_empty() { after.iter() } else { found.iter() };
+                let list: Vec<String> = source.filter_map(|l| l.strip_prefix("MATCH       ")).map(String::from).collect();
+                list
+            },
             suggestion: after.iter().find_map(|l| l.strip_prefix("SUGGESTION  ").or_else(|| l.strip_prefix("NOTE        "))).unwrap_or("").into(),
         })
+    }
+
+    /// Takes the folder name and category from a clicked match such as "TVmaze: Name (2019), language Turkish".
+    pub(super) fn pick_match(&mut self, index: usize) {
+        let Some(line) = self.card().and_then(|c| c.matches.get(index).cloned()) else { return };
+        let Some((name, _)) = line.split_once(": ").and_then(|(_, rest)| rest.rsplit_once(" (")) else { return };
+        let clean: String = name.chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c)).collect();
+        self.folder = clean.trim_end_matches(['.', ' ']).to_string();
+        self.cursor = usize::MAX;
+        self.choice = Some(line.ends_with("language Turkish") || line.ends_with("language tr"));
+    }
+
+    pub(super) fn search_online(&mut self) {
+        let title = self.folder.clone();
+        let found = self.searched.clone();
+        *found.lock().unwrap() = vec!["MATCH       Searching...".to_string()];
+        std::thread::spawn(move || {
+            let lines = Dashboard::engine_output(&["--search", &title]).lines().map(String::from).collect();
+            *found.lock().unwrap() = lines;
+        });
+    }
+
+    /// Lets the user point the card at a series folder that already exists.
+    pub(super) fn use_existing(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(card) = self.card() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else { return };
+            let path = folder.path().to_path_buf();
+            let same = |root: &str| path.parent().map_or(false, |p| p.to_string_lossy().eq_ignore_ascii_case(root.trim_end_matches('\\')));
+            let turkish = if same(&card.turkish_root) { true } else if same(&card.other_root) { false } else { return };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(name) = path.file_name() {
+                    this.folder = name.to_string_lossy().into_owned();
+                    this.cursor = usize::MAX;
+                    this.choice = Some(turkish);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn confirm_card(&mut self) {
@@ -46,6 +92,7 @@ impl Dashboard {
                         else { None };
                     self.folder = card.title;
                     self.cursor = usize::MAX;
+                    self.searched.lock().unwrap().clear();
                     self.card_file = card.file;
                     // A new item never inherits an earlier confirmation.
                     self.pending = None;

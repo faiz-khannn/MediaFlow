@@ -20,7 +20,7 @@ impl Sandbox {
     fn run(&self, flags: &[&str], answers: &str) -> (bool, String) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_mediaflow"))
             .args(flags).args(["in", "mm", "tv", "mtv"].map(|d| self.0.join(d)))
-            .env("MEDIAFLOW_EVENTS", "1")
+            .env("MEDIAFLOW_EVENTS", "1").env("APPDATA", self.0.join("data"))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(answers.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
@@ -93,6 +93,17 @@ fn an_unclear_season_goes_to_review() {
     let (ok, out) = s.run(&["--apply"], "y\n");
     assert!(ok, "{out}");
     assert!(s.has("in/NMD.E05.mkv") && out.contains("@event\treview\t"), "{out}");
+}
+
+#[test]
+fn a_series_in_your_own_category_is_found() {
+    let s = Sandbox::new("category");
+    fs::create_dir_all(s.0.join("anime/Show/S01")).unwrap();
+    fs::create_dir_all(s.0.join("data/MediaFlow")).unwrap();
+    fs::write(s.0.join("data/MediaFlow/categories.txt"), format!("series={}\n", s.0.join("anime").display())).unwrap();
+    s.file("in/Show.S01E01.mkv", "x");
+    let (ok, out) = s.run(&["--apply"], "y\n");
+    assert!(ok && s.has("anime/Show/S01/Show.S01E01.mkv"), "{out}");
 }
 
 #[test]

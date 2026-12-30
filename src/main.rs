@@ -37,10 +37,16 @@ fn ask(question: &str) -> io::Result<String> {
 
 /// Returns the series folder the user confirmed, creating it if it is new.
 fn confirm_series(m: &Media, season: Option<u32>, libs: &Libraries) -> io::Result<Option<PathBuf>> {
-    let root = match ask(&format!("New series '{}'. [t]urkish, [o]ther, Enter to skip", m.title))?.to_lowercase().as_str() {
+    let more: String = libs.more_series.iter().enumerate()
+        .map(|(i, f)| format!(", [{}] {}", i + 1, f.file_name().unwrap_or_default().to_string_lossy())).collect();
+    let answer = ask(&format!("New series '{}'. [t]urkish, [o]ther{more}, Enter to skip", m.title))?.to_lowercase();
+    let root = match answer.as_str() {
         "t" => &libs.turkish,
         "o" => &libs.other,
-        _ => return Ok(None),
+        number => match number.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|n| libs.more_series.get(n)) {
+            Some(folder) => folder,
+            None => return Ok(None),
+        },
     };
     let typed = ask(&format!("Folder name (Enter for '{}')", m.title))?;
     let name = if typed.is_empty() { m.title.clone() } else { typed };
@@ -65,8 +71,8 @@ impl App {
         let key = format!("{} {}", normalize(&m.title), m.year.map_or(String::new(), |y| y.to_string()));
         let Some(store) = &self.store else { return Ok(None) };
         if !matches!(m.kind, Kind::Episode { .. }) { return Ok(None); }
-        let roots = [Some(self.libs.turkish.as_path()), Some(self.libs.other.as_path())];
-        Ok(store.folder(&key)?.filter(|p| p.is_dir() && roots.contains(&p.parent())))
+        let roots = self.libs.series_roots();
+        Ok(store.folder(&key)?.filter(|p| p.is_dir() && p.parent().map_or(false, |d| roots.contains(&d))))
     }
 
     /// Plans one file and, with --apply, moves it after confirmation. True if moved.
@@ -78,7 +84,7 @@ impl App {
         let libs = &self.libs;
         let known = match &self.store {
             Some(s) if season.is_some() => s.folder(&key)?.filter(|p| {
-                p.is_dir() && [Some(libs.turkish.as_path()), Some(libs.other.as_path())].contains(&p.parent())
+                p.is_dir() && p.parent().map_or(false, |d| libs.series_roots().contains(&d))
             }),
             _ => None,
         };
@@ -93,6 +99,7 @@ impl App {
                 // One structured line for the window's review card.
                 println!("@card\t{name}\t{}\t{}\t{episode}\t{}\t{}", m.title, season.map_or(String::new(), |s| s.to_string()),
                     libs.turkish.display(), libs.other.display());
+                for (i, folder) in libs.more_series.iter().enumerate() { println!("@category\t{}\t{}", i + 1, folder.display()); }
             }
             let (lines, online) = metadata::report(&m.title);
             for line in lines { println!("{line}"); }
@@ -256,6 +263,28 @@ impl App {
     }
 }
 
+/// Adds the folders in categories.txt ("series=path" or "movies=path").
+fn add_categories(libs: &mut Libraries, incoming: &Path) -> io::Result<()> {
+    let Some(data) = std::env::var_os("APPDATA") else { return Ok(()) };
+    let text = fs::read_to_string(PathBuf::from(data).join("MediaFlow").join("categories.txt")).unwrap_or_default();
+    for (kind, path) in text.lines().filter_map(|l| l.split_once('=')) {
+        let path = PathBuf::from(path);
+        // Overlapping folders could make the watcher move files that are already filed.
+        let mut others = libs.series_roots();
+        others.extend(libs.movie_roots());
+        others.push(incoming);
+        if others.iter().any(|o| path.starts_with(o) || o.starts_with(&path)) {
+            return Err(io::Error::other(format!("category folder overlaps another folder: {}", path.display())));
+        }
+        match kind {
+            "series" => libs.more_series.push(path),
+            "movies" => libs.more_movies.push(path),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Folders and waiting time saved by the window, or the defaults if none were saved.
 fn settings() -> io::Result<(PathBuf, Libraries, u64)> {
     let file = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("MediaFlow").join("settings.txt"));
@@ -264,11 +293,11 @@ fn settings() -> io::Result<(PathBuf, Libraries, u64)> {
         None => "F:\\Incoming\nF:\\Download here\\mm\nF:\\Download here\\tv\nF:\\Download here\\mtv\n60".into(),
     };
     match text.lines().collect::<Vec<_>>()[..] {
-        [i, m, t, o, w] if [i, m, t, o].iter().all(|p| !p.is_empty()) => Ok((
-            i.into(),
-            Libraries { movies: m.into(), turkish: t.into(), other: o.into() },
-            w.parse().map_err(|_| io::Error::other("settings.txt has a bad waiting time"))?,
-        )),
+        [i, m, t, o, w] if [i, m, t, o].iter().all(|p| !p.is_empty()) => {
+            let mut libs = Libraries { movies: m.into(), turkish: t.into(), other: o.into(), more_series: vec![], more_movies: vec![] };
+            add_categories(&mut libs, Path::new(i))?;
+            Ok((i.into(), libs, w.parse().map_err(|_| io::Error::other("settings.txt has a bad waiting time"))?))
+        }
         // Never fall back to other folders when the saved ones cannot be read.
         _ => Err(io::Error::other("settings.txt is damaged: save the settings again")),
     }
@@ -277,7 +306,10 @@ fn settings() -> io::Result<(PathBuf, Libraries, u64)> {
 /// Records every video in the libraries. An unreadable folder leaves the old index in place.
 fn index(store: &store::Store, libs: &Libraries) -> io::Result<usize> {
     let mut rows = Vec::new();
-    for (root, library) in [(&libs.movies, "movies"), (&libs.turkish, "turkish"), (&libs.other, "other")] {
+    let mut roots = vec![(libs.movies.clone(), "movies"), (libs.turkish.clone(), "turkish"), (libs.other.clone(), "other")];
+    roots.extend(libs.more_movies.iter().map(|p| (p.clone(), "movies")));
+    roots.extend(libs.more_series.iter().map(|p| (p.clone(), "series")));
+    for (root, library) in roots {
         let mut dirs = vec![(root.clone(), 0)];
         while let Some((dir, depth)) = dirs.pop() {
             for entry in fs::read_dir(dir)? {
@@ -316,7 +348,7 @@ fn main() -> io::Result<()> {
                 // Only a folder directly inside one of the two series libraries may be remembered.
                 let libs = settings()?.1;
                 let folder = a.get(2).map(PathBuf::from)
-                    .filter(|f| f.is_dir() && [Some(libs.turkish.as_path()), Some(libs.other.as_path())].contains(&f.parent()))
+                    .filter(|f| f.is_dir() && f.parent().map_or(false, |d| libs.series_roots().contains(&d)))
                     .ok_or_else(|| io::Error::other("not a folder in a series library"))?;
                 store.remember(name, &folder)?;
                 println!("saved");
@@ -339,12 +371,14 @@ fn main() -> io::Result<()> {
     let dirs: Vec<PathBuf> = a.iter().map(PathBuf::from).collect();
     let (incoming, libs, saved_wait) = match dirs.as_slice() {
         [] => settings()?,
-        [i, m, t, o] => (i.clone(), Libraries { movies: m.clone(), turkish: t.clone(), other: o.clone() }, 60),
+        [i, m, t, o] => (i.clone(), Libraries { movies: m.clone(), turkish: t.clone(), other: o.clone(), more_series: vec![], more_movies: vec![] }, 60),
         _ => {
             eprintln!("usage: mediaflow [--apply | --watch | --undo] [INCOMING MOVIES TURKISH OTHER]");
             std::process::exit(2);
         }
     };
+    let mut libs = libs;
+    if !dirs.is_empty() { add_categories(&mut libs, &incoming)?; }
     let runs = incoming.join(".mediaflow").join("runs");
     if undo {
         let (done, failed) = ops::undo(&runs)?;

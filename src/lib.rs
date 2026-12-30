@@ -19,7 +19,17 @@ pub struct Media { pub title: String, pub year: Option<u16>, pub kind: Kind }
 #[derive(Debug, PartialEq)]
 pub enum Plan { Move(PathBuf), Duplicate(String, PathBuf), Review(String), Ignore }
 
-pub struct Libraries { pub movies: PathBuf, pub turkish: PathBuf, pub other: PathBuf }
+pub struct Libraries { pub movies: PathBuf, pub turkish: PathBuf, pub other: PathBuf, pub more_series: Vec<PathBuf>, pub more_movies: Vec<PathBuf> }
+
+impl Libraries {
+    pub fn series_roots(&self) -> Vec<&Path> {
+        [&self.turkish, &self.other].into_iter().chain(&self.more_series).map(PathBuf::as_path).collect()
+    }
+    /// New movies go to the first one.
+    pub fn movie_roots(&self) -> Vec<&Path> {
+        std::iter::once(&self.movies).chain(&self.more_movies).map(PathBuf::as_path).collect()
+    }
+}
 
 fn ext(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase()
@@ -62,7 +72,7 @@ fn distance(a: &[char], b: &[char]) -> usize {
 fn similar(title: &str, libs: &Libraries) -> io::Result<Vec<String>> {
     let want: Vec<char> = normalize(title).chars().collect();
     let mut found = Vec::new();
-    for root in [&libs.turkish, &libs.other] {
+    for root in libs.series_roots() {
         for p in entries(root)?.into_iter().filter(|p| p.is_dir()) {
             let key = folder_key(&name_of(&p)).0;
             let chars: Vec<char> = key.chars().collect();
@@ -173,8 +183,8 @@ pub fn plan_with(file: &Path, libs: &Libraries, known: Option<&Path>) -> io::Res
     match m.kind {
         Kind::Unknown => review("cannot identify (no year or episode number, or multi-episode)"),
         Kind::Episode { season, episode } => {
-            let mut found = matches(&libs.turkish, &m.title, m.year)?;
-            found.extend(matches(&libs.other, &m.title, m.year)?);
+            let mut found = Vec::new();
+            for root in libs.series_roots() { found.extend(matches(root, &m.title, m.year)?); }
             if let Some(k) = known { found = vec![k.to_path_buf()]; }
             if found.is_empty() {
                 let close = similar(&m.title, libs)?;
@@ -211,7 +221,9 @@ pub fn plan_with(file: &Path, libs: &Libraries, known: Option<&Path>) -> io::Res
             Ok(Plan::Move(dest))
         }
         Kind::Movie { year } => {
-            for p in entries(&libs.movies)? {
+            let mut existing = Vec::new();
+            for root in libs.movie_roots() { existing.extend(entries(root)?); }
+            for p in existing {
                 let other = parse(&name_of(&p));
                 if is_video && p.is_file() && VIDEO.contains(&ext(&p).as_str())
                     && other.year == Some(year) && normalize(&other.title) == normalize(&m.title) {
@@ -219,7 +231,8 @@ pub fn plan_with(file: &Path, libs: &Libraries, known: Option<&Path>) -> io::Res
                     return Ok(Plan::Duplicate(format!("duplicate movie: {}", p.display()), dest));
                 }
             }
-            let mut found = matches(&libs.movies, &m.title, Some(year))?;
+            let mut found = Vec::new();
+            for root in libs.movie_roots() { found.extend(matches(root, &m.title, Some(year))?); }
             if found.len() > 1 { return review(format!("several movie folders match: {found:?}")); }
             let dir = found.pop().unwrap_or_else(|| libs.movies.join(format!("{} ({year})", m.title)));
             if is_video && dir.is_dir() && entries(&dir)?.iter().any(|p| VIDEO.contains(&ext(p).as_str())) {
@@ -322,7 +335,7 @@ mod tests {
     #[test]
     fn planning() {
         let root = std::env::temp_dir().join(format!("mf-test-{}", std::process::id()));
-        let libs = Libraries { movies: root.join("mm"), turkish: root.join("tv"), other: root.join("mtv") };
+        let libs = Libraries { movies: root.join("mm"), turkish: root.join("tv"), other: root.join("mtv"), more_series: vec![], more_movies: vec![] };
         for d in ["mm/Interstellar (2014)", "tv", "mtv/NMD/S01"] { fs::create_dir_all(root.join(d)).unwrap(); }
         let go = |n: &str| plan(Path::new(n), &libs).unwrap();
         assert_eq!(go("NMD.S01E06.mkv"), Plan::Move(libs.other.join("NMD/S01/NMD.S01E06.mkv")));

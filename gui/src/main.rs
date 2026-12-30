@@ -6,6 +6,7 @@ mod records;
 mod review;
 mod system;
 mod textbox;
+mod update;
 mod ui;
 use data::{load_history, load_settings, save_settings, scan, Library};
 use gpui::{prelude::*, px, size, App, Application, Bounds, Context, FocusHandle, KeyDownEvent, Window, WindowBounds, WindowOptions};
@@ -36,11 +37,13 @@ struct Dashboard {
     page: Page, log: Log, child: Option<Child>, mode: Mode, typed: String, focus: FocusHandle, confirm_undo: bool,
     fields: Vec<String>, selected: usize, message: String, history: Vec<String>, library: Library, names: Vec<(String, String)>, queue: Vec<(String, String, String)>,
     moved: Arc<AtomicBool>, refresh_at: Option<Instant>, emby_status: emby::Status,
-    folder: String, choice: Option<bool>, card_file: String, pending: Option<String>,
+    folder: String, choice: Option<usize>, card_file: String, pending: Option<String>,
     cursor: usize,
     tools: (bool, bool),
     searched: Arc<Mutex<Vec<String>>>,
     query: String, problems: Vec<String>, expanded: Option<(std::path::PathBuf, Vec<String>)>,
+    categories: Vec<(bool, std::path::PathBuf)>,
+    update: update::Status,
     opts: system::Options, alerts: Arc<AtomicBool>, tray: Option<TrayIcon>, hwnd: isize, autostart: bool, start_hidden: bool,
 }
 
@@ -73,6 +76,7 @@ impl Dashboard {
         self.message.clear();
         self.cursor = usize::MAX;
         self.expanded = None;
+        self.categories = data::load_categories();
         if matches!(page, Page::Settings | Page::Setup) {
             if page == Page::Setup { self.tools = data::tools(); }
             self.fields = load_settings();
@@ -266,6 +270,36 @@ impl Dashboard {
         self.message = if result.is_empty() { "Could not rebuild: check that all folders are available.".into() } else { result.trim().to_string() };
     }
 
+    /// Adds an extra series category or movie folder chosen in the folder dialog.
+    fn add_category(&mut self, series: bool, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else { return };
+            let path = folder.path().to_path_buf();
+            let _ = this.update(cx, |this, cx| {
+                let added = data::add_category(series, path);
+                this.categories_changed(added);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Forgets a category. The folder and its files are not touched.
+    fn remove_category(&mut self, index: usize) {
+        if index >= self.categories.len() { return; }
+        let mut all = self.categories.clone();
+        all.remove(index);
+        self.categories_changed(data::save_categories(&all));
+    }
+
+    fn categories_changed(&mut self, result: Result<(), String>) {
+        self.categories = data::load_categories();
+        let ok = result.is_ok();
+        self.message = result.map_or_else(|e| e, |_| "Saved.".into());
+        // The watcher reads categories when it starts.
+        if ok && self.mode == Mode::Watch { self.start(Mode::Watch); }
+    }
+
     fn create_incoming(&mut self) {
         let folder = std::path::PathBuf::from(self.fields.first().cloned().unwrap_or_default());
         self.message = if !folder.is_absolute() { "Enter a full folder path first.".into() }
@@ -362,6 +396,14 @@ fn main() {
                     let alive = this.update(cx, |this, cx| {
                         this.tray_events(cx);
                         this.emby_tick();
+                        // A verified installer is waiting: stop the engine, start it and leave.
+                        let ready = match &*this.update.lock().unwrap() { update::Update::Ready(file) => Some(file.clone()), _ => None };
+                        if let Some(installer) = ready {
+                            *this.update.lock().unwrap() = update::Update::Idle;
+                            this.stop();
+                            update::install(&installer);
+                            cx.quit();
+                        }
                         this.review_tick();
                         // Hidden after the first frame, so the window keeps its normal size.
                         if std::mem::take(&mut this.start_hidden) {
@@ -392,10 +434,14 @@ fn main() {
                     tools: (false, false),
                     searched: Arc::default(),
                     query: String::new(), problems: Vec::new(), expanded: None,
+                    categories: Vec::new(),
+                    update: Arc::default(),
                     opts, alerts: Arc::new(AtomicBool::new(opts.notify)), tray: if opts.tray { system::tray() } else { None },
                     hwnd, autostart: system::autostart(), start_hidden: std::env::args().any(|a| a == "--tray"),
                 };
                 this.refresh();
+                // Only looks. Installing always needs a click.
+                update::check(this.update.clone());
                 // First run: show setup and start nothing by itself.
                 if data::first_run() {
                     this.goto(Page::Setup);

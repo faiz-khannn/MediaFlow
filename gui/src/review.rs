@@ -3,7 +3,7 @@ use super::{Ask, Dashboard};
 
 pub struct Card {
     pub file: String, pub title: String, pub season: Option<u32>, pub episode: u32,
-    pub turkish_root: String, pub other_root: String, pub matches: Vec<String>, pub suggestion: String,
+    pub roots: Vec<String>, pub matches: Vec<String>, pub suggestion: String,
 }
 
 impl Card {
@@ -23,7 +23,10 @@ impl Dashboard {
         let after = &log[start..];
         Some(Card {
             file: f[1].into(), title: f[2].into(), season: f[3].parse().ok(), episode: f[4].parse().ok()?,
-            turkish_root: f[5].into(), other_root: f[6].into(),
+            // Turkish, Other, then your own categories.
+            roots: [f[5], f[6]].into_iter()
+                .chain(after.iter().filter_map(|l| l.strip_prefix("@category\t")?.split_once('\t').map(|(_, path)| path)))
+                .map(String::from).collect(),
             matches: {
                 // A manual search replaces what the automatic lookup found.
                 let found = self.searched.lock().unwrap();
@@ -42,7 +45,7 @@ impl Dashboard {
         let clean: String = name.chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c)).collect();
         self.folder = clean.trim_end_matches(['.', ' ']).to_string();
         self.cursor = usize::MAX;
-        self.choice = Some(line.ends_with("language Turkish") || line.ends_with("language tr"));
+        self.choice = Some(if line.ends_with("language Turkish") || line.ends_with("language tr") { 0 } else { 1 });
     }
 
     pub(super) fn search_online(&mut self) {
@@ -62,12 +65,12 @@ impl Dashboard {
             let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else { return };
             let path = folder.path().to_path_buf();
             let same = |root: &str| path.parent().map_or(false, |p| p.to_string_lossy().eq_ignore_ascii_case(root.trim_end_matches('\\')));
-            let turkish = if same(&card.turkish_root) { true } else if same(&card.other_root) { false } else { return };
+            let Some(index) = (0..card.roots.len()).find(|&i| same(&card.roots[i])) else { return };
             let _ = this.update(cx, |this, cx| {
                 if let Some(name) = path.file_name() {
                     this.folder = name.to_string_lossy().into_owned();
                     this.cursor = usize::MAX;
-                    this.choice = Some(turkish);
+                    this.choice = Some(index);
                 }
                 cx.notify();
             });
@@ -76,9 +79,10 @@ impl Dashboard {
     }
 
     pub(super) fn confirm_card(&mut self) {
-        let (Some(card), Some(turkish)) = (self.card(), self.choice) else { return };
+        let (Some(card), Some(choice)) = (self.card(), self.choice) else { return };
         self.pending = Some(card.file);
-        self.answer(if turkish { "t" } else { "o" });
+        let reply = match choice { 0 => "t".to_string(), 1 => "o".to_string(), n => (n - 1).to_string() };
+        self.answer(&reply);
     }
 
     /// Runs on every tick: fills in a new card, then answers the follow-up questions already decided on it.
@@ -89,8 +93,8 @@ impl Dashboard {
                 if self.card_file != card.file {
                     let sure = card.confidence().map_or(false, |p| p >= self.opts.sure as f32);
                     self.choice = if !sure { None }
-                        else if card.suggestion.starts_with("Turkish series") { Some(true) }
-                        else if card.suggestion.starts_with("Other series") { Some(false) }
+                        else if card.suggestion.starts_with("Turkish series") { Some(0) }
+                        else if card.suggestion.starts_with("Other series") { Some(1) }
                         else { None };
                     self.folder = card.title;
                     self.cursor = usize::MAX;

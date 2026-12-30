@@ -20,6 +20,35 @@ pub fn tools() -> (bool, bool) {
     (zip, runs("ffprobe", "-version"))
 }
 
+fn categories_file() -> PathBuf { settings_file().with_file_name("categories.txt") }
+
+/// (true for series, folder)
+pub fn load_categories() -> Vec<(bool, PathBuf)> {
+    fs::read_to_string(categories_file()).unwrap_or_default().lines()
+        .filter_map(|l| l.split_once('=')).map(|(kind, path)| (kind == "series", PathBuf::from(path))).collect()
+}
+
+pub fn save_categories(categories: &[(bool, PathBuf)]) -> Result<(), String> {
+    let text: String = categories.iter()
+        .map(|(series, p)| format!("{}={}\n", if *series { "series" } else { "movies" }, p.display())).collect();
+    let file = categories_file();
+    if let Some(dir) = file.parent() { fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    fs::write(file, text).map_err(|e| e.to_string())
+}
+
+pub fn add_category(series: bool, folder: PathBuf) -> Result<(), String> {
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    let mut all = load_categories();
+    let new = lower(&folder);
+    let mut others: Vec<PathBuf> = load_settings()[..4].iter().map(PathBuf::from).collect();
+    others.extend(all.iter().map(|c| c.1.clone()));
+    if others.iter().map(|o| lower(o)).any(|o| new.starts_with(&o) || o.starts_with(&new)) {
+        return Err("That folder overlaps one already in use.".into());
+    }
+    all.push((series, folder));
+    save_categories(&all)
+}
+
 pub fn load_settings() -> Vec<String> {
     let text = fs::read_to_string(settings_file()).unwrap_or_default();
     let lines: Vec<String> = text.lines().map(String::from).collect();
@@ -128,8 +157,16 @@ pub fn scan(settings: &[String]) -> Library {
         library.problem = Some(format!("Cannot find {missing}"));
     }
     library.movies = list(Path::new(&settings[1])).iter().filter(|p| p.is_dir() || is_video(p)).count();
-    for (root, turkish) in [(&settings[2], true), (&settings[3], false)] {
-        for folder in list(Path::new(root)).into_iter().filter(|p| p.is_dir()) {
+    for (series, path) in load_categories() {
+        if !series { library.movies += list(&path).iter().filter(|p| p.is_dir() || is_video(p)).count(); }
+    }
+    let mut roots = vec![(PathBuf::from(&settings[2]), true, String::new()), (PathBuf::from(&settings[3]), false, String::new())];
+    roots.extend(load_categories().into_iter().filter(|c| c.0).map(|(_, p)| {
+        let tag = format!("  [{}]", p.file_name().unwrap_or_default().to_string_lossy());
+        (p, false, tag)
+    }));
+    for (root, turkish, tag) in roots {
+        for folder in list(&root).into_iter().filter(|p| p.is_dir()) {
             let (mut seasons, mut episodes) = (0, 0);
             for item in list(&folder) {
                 if item.is_dir() {
@@ -139,7 +176,7 @@ pub fn scan(settings: &[String]) -> Library {
                     episodes += 1;
                 }
             }
-            let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let name = format!("{}{tag}", folder.file_name().unwrap_or_default().to_string_lossy());
             library.series.push(Series { name, path: folder, turkish, seasons, episodes });
         }
     }

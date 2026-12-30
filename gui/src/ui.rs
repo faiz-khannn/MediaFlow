@@ -1,5 +1,5 @@
 //! Sidebar and screens.
-use super::{data::LABELS, records, textbox, review::Card, Ask, Dashboard, Mode, Page};
+use super::{data::LABELS, records, textbox, update::{self, Update}, review::Card, Ask, Dashboard, Mode, Page};
 use gpui::{div, prelude::*, px, relative, rgb, AnyElement, Context, Div, FontWeight, Stateful, Window};
 
 const BG: u32 = 0x313338;
@@ -89,7 +89,7 @@ impl Dashboard {
                 .child(div().text_2xl().font_weight(FontWeight::BOLD).child(if watching { "Watching for downloads" } else { "Monitoring is off" }))
                 .child(div().text_sm().text_color(rgb(MUTED)).child("Recognised files are moved without asking. New series always wait for you.")))
             .child(button("h-watch", if watching { "Stop monitoring" } else { "Start monitoring" }, if watching { GREY } else { BLUE }, cx, |this| this.toggle_watch()));
-        let mut page = div().flex().flex_col().gap_4().child(hero).children(lib.problem.clone());
+        let mut page = div().flex().flex_col().gap_4().child(hero).children(lib.problem.clone()).children(self.update_banner(cx));
         if review > 0 {
             page = page.child(div().flex().flex_wrap().items_center().gap_4().p_4().rounded_lg().border_1().border_color(rgb(YELLOW))
                 .child(div().flex_1().child(format!("{review} item(s) need you")))
@@ -243,7 +243,7 @@ impl Dashboard {
         let folder = if self.folder.is_empty() { card.title.clone() } else { self.folder.clone() };
         let destination = match self.choice {
             None => "Choose Turkish or Other to see the destination".to_string(),
-            Some(turkish) => format!("{}\\{folder}\\{}", if turkish { &card.turkish_root } else { &card.other_root },
+            Some(choice) => format!("{}\\{folder}\\{}", card.roots.get(choice).cloned().unwrap_or_default(),
                 card.season.map_or("(season is asked next)".to_string(), |s| format!("S{s:02}"))),
         };
         let match_rows = matches.into_iter().enumerate().map(|(i, m)| {
@@ -251,14 +251,21 @@ impl Dashboard {
                 .on_click(cx.listener(move |this, _, _, cx| { this.pick_match(i); cx.notify(); }))
         }).collect::<Vec<_>>();
         let tint = |on: bool| if on { BLUE } else { GREY };
+        // One button for each of your own categories.
+        let extra = card.roots.iter().enumerate().skip(2).map(|(i, root)| {
+            let label = root.rsplit(['/', '\\']).next().unwrap_or(root).to_string();
+            div().id(("cat", i)).px_4().py_2().rounded_md().cursor_pointer().text_sm().bg(rgb(tint(self.choice == Some(i)))).child(label)
+                .on_click(cx.listener(move |this, _, _, cx| { this.choice = Some(i); cx.notify(); }))
+        }).collect::<Vec<_>>();
         div().flex().flex_col().gap_3()
             .child(div().text_xl().font_weight(FontWeight::BOLD).child("New series found"))
             .child(div().text_2xl().font_weight(FontWeight::BOLD).child(card.title.clone()))
             .child(div().text_color(rgb(MUTED)).child(format!("{season} · Episode {} · {}", card.episode, card.file)))
             .child(suggestion)
             .child(wrap()
-                .child(button("c-tr", "Turkish series", tint(self.choice == Some(true)), cx, |this| this.choice = Some(true)))
-                .child(button("c-other", "Other series", tint(self.choice == Some(false)), cx, |this| this.choice = Some(false))))
+                .child(button("c-tr", "Turkish series", tint(self.choice == Some(0)), cx, |this| this.choice = Some(0)))
+                .child(button("c-other", "Other series", tint(self.choice == Some(1)), cx, |this| this.choice = Some(1)))
+                .children(extra))
             .child(block("ONLINE MATCHES (click one to use it)").children(match_rows))
             .child(block("FOLDER NAME (type to change)")
                 .child(div().px_3().py_2().rounded_md().bg(rgb(DEEP)).border_1().border_color(rgb(CYAN)).child(textbox::shown(&self.folder, self.cursor, false)))
@@ -335,10 +342,58 @@ impl Dashboard {
             }).collect::<Vec<_>>())
     }
 
+    /// Extra series categories and movie folders.
+    fn categories_panel(&self, cx: &mut Cx) -> Div {
+        let mut panel = div().flex().flex_col().gap_2().p_4().rounded_lg().bg(rgb(CARD))
+            .child("Your categories and extra folders")
+            .child(div().text_sm().text_color(rgb(MUTED)).child("Removing one here never deletes its files."));
+        for (i, (series, path)) in self.categories.iter().enumerate() {
+            panel = panel.child(wrap()
+                .child(div().id(("uncat", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child("Remove")
+                    .on_click(cx.listener(move |this, _, _, cx| { this.remove_category(i); cx.notify(); })))
+                .child(format!("{}: {}", if *series { "Series" } else { "Movies" }, path.display())));
+        }
+        panel.child(wrap()
+            .child(div().id("add-series").px_4().py_2().rounded_md().bg(rgb(BLUE)).cursor_pointer().text_sm().child("Add series category...")
+                .on_click(cx.listener(|this, _, _, cx| this.add_category(true, cx))))
+            .child(div().id("add-movies").px_4().py_2().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child("Add movie folder...")
+                .on_click(cx.listener(|this, _, _, cx| this.add_category(false, cx)))))
+    }
+
+    /// Shown on Home only when a newer release exists.
+    fn update_banner(&self, cx: &mut Cx) -> Option<Div> {
+        let text = match &*self.update.lock().unwrap() {
+            Update::Available { version, .. } => format!("MediaFlow {version} is available"),
+            Update::Downloading => "Downloading the update...".to_string(),
+            _ => return None,
+        };
+        Some(wrap().p_4().rounded_lg().border_1().border_color(rgb(BLUE))
+            .child(div().flex_1().child(text))
+            .child(button("u-install", "Update now", BLUE, cx, |this| update::download(this.update.clone()))))
+    }
+
+    fn update_row(&self, cx: &mut Cx) -> Div {
+        let state = match &*self.update.lock().unwrap() {
+            Update::Idle => String::new(),
+            Update::Checking => "Checking...".into(),
+            Update::Latest => "You have the latest version.".into(),
+            Update::Available { version, .. } => format!("{version} is available on Home."),
+            Update::Downloading => "Downloading...".into(),
+            Update::Ready(_) => "Installing...".into(),
+            Update::Failed(why) => why.clone(),
+        };
+        let version = update::VERSION.map_or("local build, updates are off".to_string(), |v| format!("version {v}"));
+        wrap().child(button("u-check", "Check for updates", GREY, cx, |this| update::check(this.update.clone())))
+            .child(div().text_sm().text_color(rgb(MUTED)).child(format!("MediaFlow {version}")))
+            .child(state)
+    }
+
     fn settings(&self, window: &mut Window, cx: &mut Cx) -> Div {
         window.focus(&self.focus);
         let mut form = div().flex().flex_col().gap_2();
         for i in 0..self.fields.len() { form = form.child(self.field(i, cx)); }
+        form = form.child(self.categories_panel(cx));
+        form = form.child(self.update_row(cx));
         let tray = if self.opts.tray { "System tray icon: ON" } else { "System tray icon: OFF" };
         let notify = if self.opts.notify { "Notifications: ON" } else { "Notifications: OFF" };
         let start = if self.autostart { "Start with Windows: ON" } else { "Start with Windows: OFF" };

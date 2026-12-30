@@ -34,12 +34,13 @@ enum Page { Home, Activity, Queue, History, Libraries, Settings, Setup }
 
 struct Dashboard {
     page: Page, log: Log, child: Option<Child>, mode: Mode, typed: String, focus: FocusHandle, confirm_undo: bool,
-    fields: Vec<String>, selected: usize, message: String, history: Vec<String>, library: Library, names: Vec<(String, String)>, queue: Vec<(String, String)>,
+    fields: Vec<String>, selected: usize, message: String, history: Vec<String>, library: Library, names: Vec<(String, String)>, queue: Vec<(String, String, String)>,
     moved: Arc<AtomicBool>, refresh_at: Option<Instant>, emby_status: emby::Status,
     folder: String, choice: Option<bool>, card_file: String, pending: Option<String>,
     cursor: usize,
     tools: (bool, bool),
     searched: Arc<Mutex<Vec<String>>>,
+    query: String, problems: Vec<String>, expanded: Option<(std::path::PathBuf, Vec<String>)>,
     opts: system::Options, alerts: Arc<AtomicBool>, tray: Option<TrayIcon>, hwnd: isize, autostart: bool, start_hidden: bool,
 }
 
@@ -70,11 +71,13 @@ impl Dashboard {
         self.page = page;
         self.confirm_undo = false;
         self.message.clear();
+        self.cursor = usize::MAX;
+        self.expanded = None;
         if matches!(page, Page::Settings | Page::Setup) {
             if page == Page::Setup { self.tools = data::tools(); }
             self.fields = load_settings();
             let (url, key) = emby::load();
-            self.fields.extend([url, key]);
+            self.fields.extend([url, key, emby::read_key("TMDb")]);
             self.selected = 0;
             self.cursor = usize::MAX;
             self.emby_status.lock().unwrap().clear();
@@ -83,7 +86,7 @@ impl Dashboard {
     }
 
     fn engine_output(args: &[&str]) -> String {
-        let out = system::hidden(&mut Command::new(engine())).args(args).output();
+        let out = engine_command().args(args).output();
         out.map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
@@ -94,23 +97,23 @@ impl Dashboard {
 
     /// Pause, cancel or retry one waiting file. The file itself is never touched.
     fn queue_action(&mut self, command: &str, index: usize) {
-        if let Some((_, path)) = self.queue.get(index) { Self::engine_output(&[command, path]); }
+        if let Some((_, path, _)) = self.queue.get(index) { Self::engine_output(&[command, path]); }
         self.refresh();
     }
 
     fn refresh(&mut self) {
         if self.page == Page::Queue {
-            // (status, path)
+            // (status, path, detail)
             self.queue = Self::engine_output(&["--queue"]).lines().filter_map(|l| {
                 let mut part = l.split('\t');
-                Some((part.next()?.to_string(), part.next()?.to_string()))
+                Some((part.next()?.to_string(), part.next()?.to_string(), part.next().unwrap_or("").to_string()))
             }).collect();
         }
         if self.page == Page::Libraries {
             self.names = Self::engine_output(&["--names"]).lines()
                 .filter_map(|l| l.split_once('\t').map(|(n, f)| (n.to_string(), f.to_string()))).collect();
         }
-        if matches!(self.page, Page::Home | Page::History) { self.history = load_history(); }
+        if matches!(self.page, Page::Home | Page::History) { self.history = load_history(); self.problems = data::load_problems(); }
         if matches!(self.page, Page::Home | Page::Libraries) { self.library = scan(&load_settings()); }
     }
 
@@ -120,7 +123,7 @@ impl Dashboard {
         self.typed.clear();
         self.card_file.clear();
         self.pending = None;
-        let mut command = Command::new(engine());
+        let mut command = engine_command();
         command.env("MEDIAFLOW_EVENTS", "1");
         match mode {
             Mode::Watch => { command.arg("--watch"); }
@@ -163,6 +166,10 @@ impl Dashboard {
 
     fn save_emby(&mut self, test: bool) {
         self.message = match emby::save(&self.fields[5], &self.fields[6]) { Ok(()) => "Emby settings saved.".into(), Err(e) => e };
+        let tmdb = self.fields[7].trim();
+        if !tmdb.chars().all(|c| c.is_ascii_alphanumeric()) || !emby::write_key("TMDb", tmdb) {
+            self.message = "The TMDb key could not be saved.".into();
+        }
         self.emby_status.lock().unwrap().clear();
         if test && self.message.ends_with("saved.") { emby::test(self.emby_status.clone()); }
     }
@@ -202,6 +209,8 @@ impl Dashboard {
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.page, Page::Settings | Page::Setup) {
             if let Some(field) = self.fields.get_mut(self.selected) { edit(field, &mut self.cursor, event, cx); }
+        } else if self.page == Page::History {
+            edit(&mut self.query, &mut self.cursor, event, cx);
         } else if self.page == Page::Activity && self.question().0 == Ask::Category {
             edit(&mut self.folder, &mut self.cursor, event, cx);
         } else if self.page == Page::Activity && matches!(self.question().0, Ask::Text | Ask::Password) {
@@ -245,6 +254,18 @@ impl Dashboard {
         .detach();
     }
 
+    /// Shows or hides one series' episodes. Reading only.
+    fn toggle_series(&mut self, folder: std::path::PathBuf) {
+        let open = self.expanded.as_ref().map_or(false, |(f, _)| *f == folder);
+        self.expanded = if open { None } else { let list = data::episodes(&folder); Some((folder, list)) };
+    }
+
+    fn rebuild_index(&mut self) {
+        let result = Self::engine_output(&["--index"]);
+        self.refresh();
+        self.message = if result.is_empty() { "Could not rebuild: check that all folders are available.".into() } else { result.trim().to_string() };
+    }
+
     fn create_incoming(&mut self) {
         let folder = std::path::PathBuf::from(self.fields.first().cloned().unwrap_or_default());
         self.message = if !folder.is_absolute() { "Enter a full folder path first.".into() }
@@ -270,6 +291,23 @@ impl Dashboard {
         self.opts.save();
     }
 
+    fn toggle_rename(&mut self) {
+        self.opts.rename = !self.opts.rename;
+        self.opts.save();
+    }
+
+    fn toggle_log(&mut self) {
+        self.opts.log_all = !self.opts.log_all;
+        data::LOG_ALL.store(self.opts.log_all, Ordering::Relaxed);
+        self.opts.save();
+    }
+
+    /// How confident a suggestion must be before it is selected for you.
+    fn cycle_sure(&mut self) {
+        self.opts.sure = match self.opts.sure { 50 => 80, 80 => 95, 95 => 101, _ => 50 };
+        self.opts.save();
+    }
+
     fn toggle_autostart(&mut self) {
         system::set_autostart(!self.autostart);
         self.autostart = system::autostart();
@@ -290,6 +328,15 @@ impl Dashboard {
             }
         }
     }
+}
+
+/// The engine, with the TMDb key from Windows Credential Manager if one is saved.
+fn engine_command() -> Command {
+    let mut command = Command::new(engine());
+    system::hidden(&mut command);
+    let key = emby::read_key("TMDb");
+    if !key.is_empty() { command.env("TMDB_API_KEY", key); }
+    command
 }
 
 fn edit(text: &mut String, cursor: &mut usize, event: &KeyDownEvent, cx: &App) {
@@ -334,6 +381,7 @@ fn main() {
                 .detach();
                 cx.on_app_quit(|this, _| { this.stop(); async {} }).detach();
                 let opts = system::Options::load();
+                data::LOG_ALL.store(opts.log_all, Ordering::Relaxed);
                 let mut this = Dashboard {
                     page: Page::Home, log: Log::default(), child: None, mode: Mode::Off, typed: String::new(),
                     focus: cx.focus_handle(), confirm_undo: false, fields: Vec::new(), selected: 0, message: String::new(),
@@ -343,6 +391,7 @@ fn main() {
                     cursor: 0,
                     tools: (false, false),
                     searched: Arc::default(),
+                    query: String::new(), problems: Vec::new(), expanded: None,
                     opts, alerts: Arc::new(AtomicBool::new(opts.notify)), tray: if opts.tray { system::tray() } else { None },
                     hwnd, autostart: system::autostart(), start_hidden: std::env::args().any(|a| a == "--tray"),
                 };

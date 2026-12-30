@@ -87,7 +87,9 @@ impl Dashboard {
         if ask == Ask::Category {
             if let Some(card) = self.card() {
                 if self.card_file != card.file {
-                    self.choice = if card.suggestion.starts_with("Turkish series") { Some(true) }
+                    let sure = card.confidence().map_or(false, |p| p >= self.opts.sure as f32);
+                    self.choice = if !sure { None }
+                        else if card.suggestion.starts_with("Turkish series") { Some(true) }
                         else if card.suggestion.starts_with("Other series") { Some(false) }
                         else { None };
                     self.folder = card.title;

@@ -123,7 +123,7 @@ impl Dashboard {
         let value = self.fields.get(i).cloned().unwrap_or_default();
         let active = i == self.selected;
         // The API key is never drawn.
-        let mask = i == 6;
+        let mask = i >= 6;
         let shown = if active { textbox::shown(&value, self.cursor, mask) } else if mask { "*".repeat(value.chars().count()) } else { value };
         let mut row = div().flex().flex_col().gap_1().child(LABELS[i]).child(
             div().id(("field", i)).px_3().py_2().rounded_md().bg(rgb(DEEP)).border_1()
@@ -164,7 +164,9 @@ impl Dashboard {
             wrap()
                 .child(button("preview", "Preview", GREY, cx, |this| this.start(Mode::Preview)))
                 .child(button("review", "Review and move", BLUE, cx, |this| this.start(Mode::Review)))
-                .child(div().text_color(rgb(MUTED)).child("Both pause monitoring.")),
+                .child(div().text_color(rgb(MUTED)).child("Both pause monitoring."))
+                // Ends the engine. Files already moved stay moved and can be undone.
+                .children((self.mode != Mode::Off).then(|| button("stop-run", "Stop", RED, cx, |this| this.stop()))),
         );
         if let (true, Some(card)) = (ask == Ask::Category, self.card()) {
             // Typing edits the folder name on the card.
@@ -208,14 +210,18 @@ impl Dashboard {
         div().flex().flex_col().gap_3()
             .child(wrap().child(button("q-refresh", "Refresh", GREY, cx, |this| this.refresh()))
                 .child(div().text_color(rgb(MUTED)).child("Files waiting in Incoming. Pause and Cancel stop monitoring from moving a file.")))
-            .children(self.queue.iter().enumerate().map(|(i, (status, path))| {
+            .children(self.queue.iter().enumerate().map(|(i, (status, path, detail))| {
+                let shown_path = path.clone();
                 let act = |id: &'static str, label: &'static str, command: &'static str, cx: &mut Cx| {
                     div().id((id, i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child(label)
                         .on_click(cx.listener(move |this, _, _, cx| { this.queue_action(command, i); cx.notify(); }))
                 };
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
                 div().flex().flex_wrap().gap_3().items_center().p_3().rounded_lg().bg(rgb(CARD))
-                    .child(div().flex_1().min_w(px(220.)).child(name))
+                    .child(div().flex_1().min_w(px(220.)).flex().flex_col().child(name)
+                        .child(div().text_sm().text_color(rgb(MUTED)).child(if detail.is_empty() { path.clone() } else { format!("{detail} · {path}") })))
+                    .child(div().id(("q-open", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child("Open folder")
+                        .on_click(cx.listener(move |_, _, _, _| super::system::reveal(&shown_path))))
                     .child(div().text_color(rgb(MUTED)).child(status.clone()))
                     .child(act("pause", "Pause", "--pause", cx))
                     .child(act("cancel", "Cancel", "--cancel", cx))
@@ -272,23 +278,51 @@ impl Dashboard {
         } else {
             button("undo", "Undo last run", GREY, cx, |this| this.confirm_undo = true)
         };
-        div().flex().flex_col().gap_4()
+        // Typing filters the list. Lines are "age | state | name -> destination".
+        let wanted = self.query.to_lowercase();
+        let found = self.history.iter().filter(|l| l.to_lowercase().contains(&wanted)).take(100).enumerate().map(|(i, line)| {
+            let to = line.split_once(" -> ").map(|(_, to)| to.to_string()).unwrap_or_default();
+            div().flex().items_center().gap_3().p_3().rounded_lg().bg(rgb(CARD)).text_sm()
+                .child(div().flex_1().min_w_0().child(line.clone()))
+                .child(div().id(("reveal", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().child("Open folder")
+                    .on_click(cx.listener(move |_, _, _, _| super::system::reveal(&to))))
+        }).collect::<Vec<_>>();
+        let problems = self.problems.clone();
+        div().flex().flex_col().gap_3()
             .child(wrap().child(undo).child(div().text_color(rgb(MUTED)).child("Undo also stops monitoring.")))
-            .child(rows(self.history.clone(), "No history yet."))
+            .child(div().px_3().py_2().rounded_md().bg(rgb(DEEP)).border_1().border_color(rgb(CYAN))
+                .child(format!("Search: {}", textbox::shown(&self.query, self.cursor, false))))
+            .children(found.is_empty().then(|| div().text_color(rgb(MUTED)).child("Nothing to show.")))
+            .children(found)
+            .children((!problems.is_empty()).then(|| div().font_weight(FontWeight::BOLD).child("Recent problems")))
+            .children((!problems.is_empty()).then(|| rows(problems.clone(), "")))
+    }
+
+    /// Series of one kind. A click shows or hides the episodes.
+    fn series_list(&self, turkish: bool, cx: &mut Cx) -> Div {
+        let mut list = div().flex().flex_col().gap_1();
+        for (i, s) in self.library.series.iter().enumerate().filter(|(_, s)| s.turkish == turkish) {
+            let folder = s.path.clone();
+            list = list.child(div().id(("series", i)).p_3().rounded_lg().bg(rgb(CARD)).cursor_pointer().hover(|s| s.bg(rgb(HOVER)))
+                .child(format!("{}  ·  {} season folder(s), {} episode(s)", s.name, s.seasons, s.episodes))
+                .on_click(cx.listener(move |this, _, _, cx| { this.toggle_series(folder.clone()); cx.notify(); })));
+            if let Some((_, episodes)) = self.expanded.as_ref().filter(|(f, _)| *f == s.path) {
+                list = list.child(rows(episodes.clone(), "No video files."));
+            }
+        }
+        list
     }
 
     fn libraries(&self, cx: &mut Cx) -> Div {
         let lib = &self.library;
-        let group = |turkish: bool| lib.series.iter().filter(|s| s.turkish == turkish)
-            .map(|s| format!("{}  ·  {} season folder(s), {} episode(s)", s.name, s.seasons, s.episodes))
-            .collect::<Vec<_>>();
         div().flex().flex_col().gap_4()
             .children(lib.problem.clone())
-            .child(wrap().child(card("Movies", lib.movies.to_string())))
+            .child(wrap().child(card("Movies", lib.movies.to_string()))
+                .child(button("rebuild", "Rebuild index", GREY, cx, |this| this.rebuild_index())))
             .child("Turkish series")
-            .child(rows(group(true), "No series found."))
+            .child(self.series_list(true, cx))
             .child("Other series")
-            .child(rows(group(false), "No series found."))
+            .child(self.series_list(false, cx))
             .child("Remembered names")
             .child(self.message.clone())
             .children(self.names.iter().enumerate().map(|(i, (name, folder))| {
@@ -308,17 +342,22 @@ impl Dashboard {
         let tray = if self.opts.tray { "System tray icon: ON" } else { "System tray icon: OFF" };
         let notify = if self.opts.notify { "Notifications: ON" } else { "Notifications: OFF" };
         let start = if self.autostart { "Start with Windows: ON" } else { "Start with Windows: OFF" };
+        let log = if self.opts.log_all { "Log: everything" } else { "Log: events only" };
+        let sure = match self.opts.sure { 50 => "Preselect at: 50%", 80 => "Preselect at: 80%", 95 => "Preselect at: 95%", _ => "Preselect: never" };
         let emby = self.emby_status.lock().unwrap().clone();
         form.child(wrap()
             .child(button("save", "Save folders", BLUE, cx, |this| this.save()))
-            .child(button("emby-save", "Save Emby", GREY, cx, |this| this.save_emby(false)))
+            .child(button("emby-save", "Save keys and Emby", GREY, cx, |this| this.save_emby(false)))
             .child(button("emby-test", "Test Emby connection", GREY, cx, |this| this.save_emby(true)))
             .child(self.message.clone())
             .child(emby))
             .child(wrap().mt_4()
                 .child(button("t-tray", tray, GREY, cx, |this| this.toggle_tray()))
                 .child(button("t-notify", notify, GREY, cx, |this| this.toggle_notify()))
-                .child(button("t-start", start, GREY, cx, |this| this.toggle_autostart())))
+                .child(button("t-start", start, GREY, cx, |this| this.toggle_autostart()))
+                .child(button("t-log", log, GREY, cx, |this| this.toggle_log()))
+                .child(button("t-sure", sure, GREY, cx, |this| this.cycle_sure()))
+                .child(button("t-rename", if self.opts.rename { "Tidy file names: ON" } else { "Tidy file names: OFF" }, GREY, cx, |this| this.toggle_rename())))
             .child(div().text_sm().text_color(rgb(MUTED)).child("Switches apply at once. Start with Windows opens in the tray and starts monitoring."))
     }
 }
@@ -362,6 +401,7 @@ impl Render for Dashboard {
                 .child(button("side-watch", if watching { "Stop" } else { "Start" }, if watching { GREY } else { BLUE }, cx, |this| this.toggle_watch())),
         );
 
+        if self.page == Page::History { window.focus(&self.focus); }
         let (title, body): (&'static str, AnyElement) = match self.page {
             Page::Home => ("Home", self.home(cx).into_any_element()),
             Page::Activity => ("Activity", self.activity(window, cx).into_any_element()),

@@ -9,7 +9,7 @@ use windows_sys::Win32::{Foundation::{GetLastError, ERROR_ALREADY_EXISTS}, Syste
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 #[derive(Clone, Copy)]
-pub struct Options { pub tray: bool, pub notify: bool }
+pub struct Options { pub tray: bool, pub notify: bool, pub log_all: bool, pub sure: u8, pub rename: bool }
 
 fn file() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("MediaFlow").join("options.txt")
@@ -18,13 +18,20 @@ fn file() -> PathBuf {
 impl Options {
     pub fn load() -> Options {
         let text = fs::read_to_string(file()).unwrap_or_default();
-        Options { tray: !text.contains("tray=off"), notify: !text.contains("notify=off") }
+        let sure = text.lines().find_map(|l| l.strip_prefix("sure=")).and_then(|v| v.parse().ok()).unwrap_or(80);
+        Options { tray: !text.contains("tray=off"), notify: !text.contains("notify=off"), log_all: !text.contains("log=events"), sure, rename: text.contains("rename=on") }
     }
     pub fn save(&self) {
         let word = |on| if on { "on" } else { "off" };
         let _ = fs::create_dir_all(file().parent().unwrap());
-        let _ = fs::write(file(), format!("tray={}\nnotify={}", word(self.tray), word(self.notify)));
+        let log = if self.log_all { "all" } else { "events" };
+        let _ = fs::write(file(), format!("tray={}\nnotify={}\nlog={log}\nsure={}\nrename={}", word(self.tray), word(self.notify), self.sure, word(self.rename)));
     }
+}
+
+/// Opens Explorer with the file selected. Windows paths cannot contain quotes.
+pub fn reveal(path: &str) {
+    let _ = Command::new("explorer").raw_arg(format!("/select,\"{path}\"")).spawn();
 }
 
 /// Stops child processes from opening console windows.

@@ -15,6 +15,13 @@ fn kind_of(question: &str) -> &'static str {
     else { "text" }
 }
 
+/// The "Rename files" switch saved by the window.
+fn rename_on() -> bool {
+    std::env::var_os("APPDATA")
+        .and_then(|d| fs::read_to_string(PathBuf::from(d).join("MediaFlow").join("options.txt")).ok())
+        .map_or(false, |t| t.contains("rename=on"))
+}
+
 /// A structured record for the window, on its own line.
 fn event(kind: &str, path: &Path, detail: &str) {
     if std::env::var_os("MEDIAFLOW_EVENTS").is_some() { println!("@event\t{kind}\t{}\t{detail}", path.display()); }
@@ -97,6 +104,13 @@ impl App {
                     s.remember(&key, &folder)?;
                     result = plan_with(path, libs, Some(&folder))?;
                 }
+            }
+        }
+        if rename_on() {
+            if let Plan::Move(dest) = &result {
+                let new = mediaflow::tidy(dest);
+                // The tidy name must not collide either.
+                result = if new.exists() { Plan::Duplicate("duplicate: destination exists".into(), new) } else { Plan::Move(new) };
             }
         }
         if let Plan::Review(why) | Plan::Duplicate(why, _) = &result { event("review", path, why); }

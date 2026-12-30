@@ -9,13 +9,13 @@ fn url_file() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("MediaFlow").join("emby.txt")
 }
 
-fn target() -> Vec<u16> { "MediaFlow/Emby\0".encode_utf16().collect() }
+fn target(service: &str) -> Vec<u16> { format!("MediaFlow/{service}\0").encode_utf16().collect() }
 
-fn read_key() -> String {
+pub fn read_key(service: &str) -> String {
     let mut found: *mut CREDENTIALW = ptr::null_mut();
     // The blob is copied before Windows' buffer is freed.
     unsafe {
-        if CredReadW(target().as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) == 0 { return String::new(); }
+        if CredReadW(target(service).as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) == 0 { return String::new(); }
         let c = &*found;
         let bytes = if c.CredentialBlob.is_null() { &[][..] } else {
             std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize)
@@ -26,8 +26,8 @@ fn read_key() -> String {
     }
 }
 
-fn write_key(key: &str) -> bool {
-    let mut name = target();
+pub fn write_key(service: &str, key: &str) -> bool {
+    let mut name = target(service);
     if key.is_empty() {
         unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) };
         return true;
@@ -46,7 +46,7 @@ fn write_key(key: &str) -> bool {
 
 /// (server address, API key)
 pub fn load() -> (String, String) {
-    (fs::read_to_string(url_file()).unwrap_or_default().trim().to_string(), read_key())
+    (fs::read_to_string(url_file()).unwrap_or_default().trim().to_string(), read_key("Emby"))
 }
 
 pub fn save(url: &str, key: &str) -> Result<(), String> {
@@ -60,7 +60,7 @@ pub fn save(url: &str, key: &str) -> Result<(), String> {
     let file = url_file();
     if let Some(dir) = file.parent() { fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
     fs::write(file, url).map_err(|e| e.to_string())?;
-    if write_key(key) { Ok(()) } else { Err("Windows could not store the key".into()) }
+    if write_key("Emby", key) { Ok(()) } else { Err("Windows could not store the key".into()) }
 }
 
 /// The key goes to curl through stdin, not the command line.

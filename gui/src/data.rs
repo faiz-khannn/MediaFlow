@@ -1,8 +1,8 @@
 //! Saved settings, move history and a read-only look at the libraries.
 use std::{fs, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
 
-pub const LABELS: [&str; 7] = ["Incoming folder", "Movies folder", "Turkish series folder", "Other series folder", "Waiting time in seconds",
-    "Emby server address (optional), e.g. http://localhost:8096", "Emby API key"];
+pub const LABELS: [&str; 8] = ["Incoming folder", "Movies folder", "Turkish series folder", "Other series folder", "Waiting time in seconds",
+    "Emby server address (optional), e.g. http://localhost:8096", "Emby API key", "TMDb API key (optional)"];
 const DEFAULTS: [&str; 5] = [r"F:\Incoming", r"F:\Download here\mm", r"F:\Download here\tv", r"F:\Download here\mtv", "60"];
 
 fn settings_file() -> PathBuf {
@@ -44,7 +44,11 @@ pub fn save_settings(fields: &[String]) -> Result<(), String> {
 }
 
 /// Appends to mediaflow.log, keeping one older file once it passes 1 MB.
+/// False records only the engine's move, review and failure events.
+pub static LOG_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 pub fn write_log(line: &str) {
+    if !LOG_ALL.load(std::sync::atomic::Ordering::Relaxed) && !line.starts_with("@event") { return; }
     let file = settings_file().with_file_name("mediaflow.log");
     if fs::metadata(&file).map_or(false, |m| m.len() > 1_000_000) {
         let _ = fs::rename(&file, file.with_extension("old.log"));
@@ -80,7 +84,31 @@ pub fn load_history() -> Vec<String> {
     lines
 }
 
-pub struct Series { pub name: String, pub turkish: bool, pub seasons: usize, pub episodes: usize }
+/// Recent failed operations from the log, newest first.
+pub fn load_problems() -> Vec<String> {
+    let text = fs::read_to_string(settings_file().with_file_name("mediaflow.log")).unwrap_or_default();
+    text.lines().rev().filter_map(|l| {
+        let (path, why) = l.split_once("@event\tfailed\t")?.1.split_once('\t')?;
+        Some(format!("{path}: {why}"))
+    }).take(10).collect()
+}
+
+/// Video files of one series, in the folder itself and one level down.
+pub fn episodes(folder: &Path) -> Vec<String> {
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut found = Vec::new();
+    for item in list(folder) {
+        if item.is_dir() {
+            found.extend(list(&item).iter().filter(|p| is_video(p)).map(|p| format!("{} / {}", name(&item), name(p))));
+        } else if is_video(&item) {
+            found.push(name(&item));
+        }
+    }
+    found.sort();
+    found
+}
+
+pub struct Series { pub name: String, pub path: PathBuf, pub turkish: bool, pub seasons: usize, pub episodes: usize }
 
 #[derive(Default)]
 pub struct Library { pub movies: usize, pub series: Vec<Series>, pub problem: Option<String> }
@@ -112,7 +140,7 @@ pub fn scan(settings: &[String]) -> Library {
                 }
             }
             let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            library.series.push(Series { name, turkish, seasons, episodes });
+            library.series.push(Series { name, path: folder, turkish, seasons, episodes });
         }
     }
     library.series.sort_by_key(|s| s.name.to_lowercase());

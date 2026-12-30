@@ -232,6 +232,29 @@ pub fn plan_with(file: &Path, libs: &Libraries, known: Option<&Path>) -> io::Res
     }
 }
 
+/// The tidy name for a planned destination: "Show - S01E05.mkv" or "Title (Year).mkv".
+/// A subtitle keeps its language ending, such as ".en".
+pub fn tidy(dest: &Path) -> PathBuf {
+    let name = name_of(dest);
+    let e = ext(dest);
+    let media = parse(&name);
+    let Some(folder) = dest.parent() else { return dest.to_path_buf() };
+    let base = match media.kind {
+        Kind::Episode { episode, .. } => {
+            // The season folder is authoritative: the filename may not give a season.
+            let season = name_of(folder).to_lowercase();
+            let season = season.strip_prefix("season").or_else(|| season.strip_prefix('s')).and_then(|n| num(n.trim(), 2));
+            let (Some(season), Some(series)) = (season, folder.parent()) else { return dest.to_path_buf() };
+            format!("{} - S{season:02}E{episode:02}", name_of(series))
+        }
+        Kind::Movie { .. } => name_of(folder),
+        Kind::Unknown => return dest.to_path_buf(),
+    };
+    let language = Path::new(&name).file_stem().map(Path::new).map(ext).unwrap_or_default();
+    let keep = SUBS.contains(&e.as_str()) && ["en", "eng", "tr", "tur", "hi", "hin", "ar", "ara", "es", "fr", "de"].contains(&language.as_str());
+    folder.join(if keep { format!("{base}.{language}.{e}") } else { format!("{base}.{e}") })
+}
+
 /// Advice for a new series from the user's rules and the evidence. It never moves anything.
 /// `rules` has lines such as "kurulus = turkish" or "somegroup = other".
 pub fn suggest(name: &str, audio: &[String], online: Option<bool>, rules: &str) -> String {
@@ -273,6 +296,14 @@ mod tests {
         assert!(suggest("X.S01E01.mkv", &tur, Some(false), "").starts_with("NOTE"));
         assert!(suggest("X.S01E01.mkv", &[], Some(false), "").contains("Other"));
         assert!(suggest("X.S01E01.GRP.mkv", &tur, None, "# c\ngrp = other").contains("Other series (100%)"));
+    }
+
+    #[test]
+    fn tidy_names() {
+        let t = |p: &str| tidy(Path::new(p));
+        assert_eq!(t("tv/NMD/S01/NMD.E05.1080p.mkv"), Path::new("tv/NMD/S01/NMD - S01E05.mkv"));
+        assert_eq!(t("mm/Film (2020)/Film.2020.x265.en.srt"), Path::new("mm/Film (2020)/Film (2020).en.srt"));
+        assert_eq!(t("mm/Film (2020)/Film.2020.HEVC.mkv"), Path::new("mm/Film (2020)/Film (2020).mkv"));
     }
 
     #[test]

@@ -14,6 +14,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 AppMutex=MediaFlowWindow
+LicenseFile=..\LICENSE
 OutputDir=output
 OutputBaseFilename=MediaFlow-Setup
 
@@ -21,6 +22,9 @@ OutputBaseFilename=MediaFlow-Setup
 Source: "..\gui\target\release\mediaflow-gui.exe"; DestDir: "{app}"; DestName: "MediaFlow.exe"; Flags: ignoreversion
 Source: "..\target\release\mediaflow.exe"; DestDir: "{app}"; DestName: "mediaflow-engine.exe"; Flags: ignoreversion
 Source: "..\USER_GUIDE.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\PRIVACY.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\CREDITS.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\MediaFlow"; Filename: "{app}\MediaFlow.exe"

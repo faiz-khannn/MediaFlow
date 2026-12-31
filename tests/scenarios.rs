@@ -106,6 +106,56 @@ fn a_series_in_your_own_category_is_found() {
     assert!(ok && s.has("anime/Show/S01/Show.S01E01.mkv"), "{out}");
 }
 
+/// Packs files with 7-Zip into Incoming. False if 7-Zip is not installed.
+fn pack(s: &Sandbox, archive: &str, names: &[&str], extra: &[&str]) -> bool {
+    let source = s.0.join(format!("src-{archive}"));
+    fs::create_dir_all(&source).unwrap();
+    for n in names { fs::write(source.join(n), "data").unwrap(); }
+    let installed = PathBuf::from(r"C:\Program Files\7-Zip\7z.exe");
+    let program = if installed.exists() { installed } else { "7z".into() };
+    let target = s.0.join("in").join(archive);
+    let made = Command::new(program).arg("a").args(extra).arg(&target).args(names)
+        .current_dir(&source).stdout(Stdio::null()).status().map_or(false, |st| st.success());
+    if made {
+        let f = fs::File::options().write(true).open(&target).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    }
+    made
+}
+
+#[test]
+fn archives_of_a_movie_and_of_episodes_are_filed() {
+    let s = Sandbox::new("zips");
+    if !pack(&s, "movie.zip", &["Film.2020.mkv", "Film.2020.srt"], &[]) { return; }
+    assert!(pack(&s, "season.7z", &["NMD.S01E02.mkv", "NMD.S01E03.mkv"], &[]));
+    // Two archives, each with one "extract?" and two "move?" questions.
+    let (ok, out) = s.run(&["--apply"], &"y\n".repeat(6));
+    assert!(ok, "{out}");
+    for f in ["mm/Film (2020)/Film.2020.mkv", "mm/Film (2020)/Film.2020.srt", "mtv/NMD/S01/NMD.S01E02.mkv", "mtv/NMD/S01/NMD.S01E03.mkv"] {
+        assert!(s.has(f), "{f}\n{out}");
+    }
+    assert!(!s.has("in/movie.zip") && !s.has("in/season.7z"), "{out}");
+}
+
+#[test]
+fn a_damaged_archive_stays_put() {
+    let s = Sandbox::new("damaged");
+    s.file("in/Film.2020.zip", "this is not a zip file");
+    let (ok, out) = s.run(&["--apply"], "\n\n");
+    assert!(ok, "{out}");
+    assert!(s.has("in/Film.2020.zip") && !s.has("mm/Film (2020)"), "{out}");
+}
+
+#[test]
+fn a_password_archive_can_be_skipped() {
+    let s = Sandbox::new("password");
+    if !pack(&s, "locked.zip", &["Film.2020.mkv"], &["-psecret"]) { return; }
+    // Agrees to extract, then enters no password.
+    let (ok, out) = s.run(&["--apply"], "y\n\n");
+    assert!(ok, "{out}");
+    assert!(s.has("in/locked.zip") && !s.has("mm/Film (2020)"), "{out}");
+}
+
 #[test]
 fn undo_puts_the_file_back() {
     let s = Sandbox::new("undo");

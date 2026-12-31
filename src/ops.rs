@@ -118,6 +118,8 @@ mod tests {
         assert!(copy_verified(&a, &b).is_err());
         assert!(a.exists() && fs::read_to_string(&b).unwrap() == "old");
         fs::remove_file(&b).unwrap();
+        // A half-written copy left by an earlier interruption does not get in the way.
+        fs::write(root.join("b.mfpart"), "half").unwrap();
         copy_verified(&a, &b).unwrap();
         assert!(!a.exists() && fs::read_to_string(&b).unwrap() == "data");
         fs::remove_dir_all(&root).unwrap();

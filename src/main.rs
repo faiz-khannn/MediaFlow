@@ -113,6 +113,9 @@ impl App {
                 }
             }
         }
+        if self.apply && !self.auto && matches!(&result, Plan::Review(why) if why.starts_with("cannot identify")) {
+            for line in metadata::movie_matches(&m.title) { println!("{line}"); }
+        }
         if rename_on() {
             if let Plan::Move(dest) = &result {
                 let new = mediaflow::tidy(dest);
@@ -368,6 +371,13 @@ fn main() -> io::Result<()> {
         if cleanup.is_none() { return Err(io::Error::other("--cleanup needs a number of days")); }
         a.drain(i..i + 2);
     }
+    // --only PATH handles just that item in Incoming.
+    let mut only = None;
+    if let Some(i) = a.iter().position(|x| x == "--only") {
+        only = a.get(i + 1).map(PathBuf::from);
+        if only.is_none() { return Err(io::Error::other("--only needs a file")); }
+        a.drain(i..i + 2);
+    }
     let dirs: Vec<PathBuf> = a.iter().map(PathBuf::from).collect();
     let (incoming, libs, saved_wait) = match dirs.as_slice() {
         [] => settings()?,
@@ -466,6 +476,7 @@ fn main() -> io::Result<()> {
     }
     let mut items = fs::read_dir(&incoming)?.map(|e| e.map(|e| e.path())).collect::<io::Result<Vec<_>>>()?;
     items.retain(|p| p.file_name().map_or(true, |n| n != ".mediaflow"));
+    if let Some(only) = &only { items.retain(|p| p == only); }
     let total = items.len();
     for (number, path) in items.into_iter().enumerate() {
         event("progress", &path, &format!("{}/{total}", number + 1));

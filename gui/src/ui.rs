@@ -1,6 +1,6 @@
 //! Sidebar and screens.
 use super::{data::LABELS, records, textbox, update::{self, Update}, review::Card, Ask, Dashboard, Mode, Page};
-use gpui::{div, prelude::*, px, relative, rgb, AnyElement, Context, Div, FontWeight, Stateful, Window};
+use gpui::{div, img, prelude::*, px, relative, rgb, AnyElement, Context, Div, FontWeight, Stateful, Window};
 
 const BG: u32 = 0x313338;
 const SIDE: u32 = 0x2b2d31;
@@ -168,6 +168,26 @@ impl Dashboard {
                 // Ends the engine. Files already moved stay moved and can be undone.
                 .children((self.mode != Mode::Off).then(|| button("stop-run", "Stop", RED, cx, |this| this.stop()))),
         );
+        if self.mode == Mode::Review && ask == Ask::Nothing {
+            page = page.child(div().text_color(rgb(MUTED)).child("Checking... a new series can take a few seconds to look up."));
+        }
+        if self.mode != Mode::Review {
+            // Every item waiting for a decision, each one clickable.
+            let mut seen = std::collections::HashSet::new();
+            let waiting: Vec<(String, String)> = self.log.lock().unwrap().iter()
+                .filter_map(|l| match records::parse(l) { Some(records::Record::Review { path, why }) => Some((path.to_string(), why.to_string())), _ => None })
+                .filter(|(path, _)| !path.contains(".mediaflow") && std::path::Path::new(path).exists() && seen.insert(path.clone()))
+                .collect();
+            for (i, (path, why)) in waiting.into_iter().enumerate() {
+                let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_string();
+                page = page.child(div().id(("need", i)).flex().items_center().gap_3().p_3().rounded_lg().bg(rgb(CARD)).border_1()
+                    .border_color(rgb(YELLOW)).cursor_pointer().hover(|s| s.bg(rgb(HOVER)))
+                    .child(div().flex_1().min_w_0().flex().flex_col().child(name)
+                        .child(div().text_sm().text_color(rgb(MUTED)).child(why)))
+                    .child(div().px_4().py_2().rounded_md().bg(rgb(BLUE)).text_sm().child("Review"))
+                    .on_click(cx.listener(move |this, _, _, cx| { this.review_one(path.clone()); cx.notify(); })));
+            }
+        }
         if let (true, Some(card)) = (ask == Ask::Category, self.card()) {
             // Typing edits the folder name on the card.
             window.focus(&self.focus);
@@ -260,6 +280,7 @@ impl Dashboard {
         div().flex().flex_col().gap_3()
             .child(div().text_xl().font_weight(FontWeight::BOLD).child("New series found"))
             .child(div().text_2xl().font_weight(FontWeight::BOLD).child(card.title.clone()))
+            .children(card.poster.clone().map(|p| img(p).w(px(150.)).h(px(220.)).rounded_lg()))
             .child(div().text_color(rgb(MUTED)).child(format!("{season} · Episode {} · {}", card.episode, card.file)))
             .child(suggestion)
             .child(wrap()

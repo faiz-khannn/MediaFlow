@@ -44,6 +44,7 @@ struct Dashboard {
     query: String, problems: Vec<String>, expanded: Option<(std::path::PathBuf, Vec<String>)>,
     categories: Vec<(bool, std::path::PathBuf)>,
     update: update::Status,
+    only: Option<String>, resume: bool,
     opts: system::Options, alerts: Arc<AtomicBool>, tray: Option<TrayIcon>, hwnd: isize, autostart: bool, start_hidden: bool,
 }
 
@@ -122,6 +123,8 @@ impl Dashboard {
     }
 
     fn start(&mut self, mode: Mode) {
+        // A review pauses monitoring, so remember to turn it back on.
+        self.resume = mode == Mode::Review && self.mode == Mode::Watch;
         self.stop();
         self.log.lock().unwrap().clear();
         self.typed.clear();
@@ -131,7 +134,10 @@ impl Dashboard {
         command.env("MEDIAFLOW_EVENTS", "1");
         match mode {
             Mode::Watch => { command.arg("--watch"); }
-            Mode::Review => { command.arg("--apply"); }
+            Mode::Review => {
+                command.arg("--apply");
+                if let Some(path) = self.only.take() { command.arg("--only").arg(path); }
+            }
             Mode::Undo => { command.arg("--undo"); }
             _ => {}
         }
@@ -300,6 +306,20 @@ impl Dashboard {
         if ok && self.mode == Mode::Watch { self.start(Mode::Watch); }
     }
 
+    /// Opens the review for one waiting file.
+    fn review_one(&mut self, path: String) {
+        self.goto(Page::Activity);
+        self.only = Some(path);
+        self.start(Mode::Review);
+    }
+
+    /// Restarts monitoring after a review, keeping the messages on screen.
+    fn resume_watch(&mut self) {
+        let earlier = self.log.lock().unwrap().clone();
+        self.start(Mode::Watch);
+        self.log.lock().unwrap().splice(0..0, earlier);
+    }
+
     fn create_incoming(&mut self) {
         let folder = std::path::PathBuf::from(self.fields.first().cloned().unwrap_or_default());
         self.message = if !folder.is_absolute() { "Enter a full folder path first.".into() }
@@ -414,6 +434,7 @@ fn main() {
                             this.child = None;
                             this.mode = Mode::Off;
                             this.say("Finished.".into());
+                            if std::mem::take(&mut this.resume) { this.resume_watch(); }
                             this.refresh();
                         }
                         cx.notify();
@@ -436,6 +457,7 @@ fn main() {
                     query: String::new(), problems: Vec::new(), expanded: None,
                     categories: Vec::new(),
                     update: Arc::default(),
+                    only: None, resume: false,
                     opts, alerts: Arc::new(AtomicBool::new(opts.notify)), tray: if opts.tray { system::tray() } else { None },
                     hwnd, autostart: system::autostart(), start_hidden: std::env::args().any(|a| a == "--tray"),
                 };

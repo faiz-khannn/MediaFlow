@@ -3,7 +3,7 @@ use super::{Ask, Dashboard};
 
 pub struct Card {
     pub file: String, pub title: String, pub season: Option<u32>, pub episode: u32,
-    pub roots: Vec<String>, pub matches: Vec<String>, pub suggestion: String,
+    pub poster: Option<std::path::PathBuf>, pub roots: Vec<String>, pub matches: Vec<String>, pub suggestion: String,
 }
 
 impl Card {
@@ -22,7 +22,7 @@ impl Dashboard {
         if f.len() != 7 { return None; }
         let after = &log[start..];
         Some(Card {
-            file: f[1].into(), title: f[2].into(), season: f[3].parse().ok(), episode: f[4].parse().ok()?,
+            file: f[1].into(), title: f[2].into(), poster: after.iter().find_map(|l| l.strip_prefix("@poster\t")).map(std::path::PathBuf::from), season: f[3].parse().ok(), episode: f[4].parse().ok()?,
             // Turkish, Other, then your own categories.
             roots: [f[5], f[6]].into_iter()
                 .chain(after.iter().filter_map(|l| l.strip_prefix("@category\t")?.split_once('\t').map(|(_, path)| path)))

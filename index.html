@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediaFlow · Downloads, filed into your media library</title>
+<style>
+  body{margin:0;background:#313338;color:#f2f3f5;font:16px/1.6 "Segoe UI",system-ui,sans-serif}
+  main{max-width:860px;margin:auto;padding:48px 20px}
+  h1{font-size:2.4rem;line-height:1.15;margin:0 0 12px}
+  p{color:#b5bac1}
+  .btn{display:inline-block;background:#4752c4;color:#fff;text-decoration:none;padding:12px 24px;border-radius:8px;font-weight:600}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px;margin:40px 0}
+  .card{background:#2b2d31;border-radius:12px;padding:20px}
+  .card h2{margin:0;font-size:1.05rem}
+  footer{font-size:.85rem;color:#b5bac1}
+  a{color:#a5adff}
+</style>
+</head>
+<body>
+<main>
+  <h1>Your downloads, filed where they belong.</h1>
+  <p>MediaFlow is a free, open-source Windows app that moves movies and TV episodes into your Emby library, and asks you when it isn’t sure.</p>
+  <p><a class="btn" id="download" href="#">Download for Windows</a></p>
+  <div class="grid">
+    <div class="card"><h2>Sorts for you</h2><p>Matches names against your own folders and handles ZIP, RAR and 7z with 7-Zip.</p></div>
+    <div class="card"><h2>Asks first</h2><p>New series and duplicates wait for your decision. Moves can be undone.</p></div>
+    <div class="card"><h2>Your categories</h2><p>Turkish, anime, Korean or anything else, each in its own folder.</p></div>
+    <div class="card"><h2>Stays local</h2><p>No account and no analytics. Only series titles are looked up online during review.</p></div>
+  </div>
+  <p>Requires Windows 10 or 11. Install 7-Zip for archives. The installer is not code-signed yet, so Windows may warn you before running it.</p>
+  <footer>MIT license · Series data from <a href="https://www.tvmaze.com">TVmaze</a> (CC BY-SA). This product uses the TMDB API but is not endorsed or certified by TMDB.</footer>
+</main>
+<script>
+  // On GitHub Pages the address is owner.github.io/repository, which gives the Releases link.
+  const owner = location.hostname.split('.')[0];
+  const repo = location.pathname.split('/')[1];
+  if (location.hostname.endsWith('.github.io') && repo)
+    document.getElementById('download').href = `https://github.com/${owner}/${repo}/releases/latest`;
+</script>
+</body>
+</html>

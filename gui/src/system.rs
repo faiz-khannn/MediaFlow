@@ -69,6 +69,15 @@ pub fn hwnd(window: &Window) -> isize {
     }
 }
 
+/// Makes the Windows title bar match the sidebar. Older Windows versions ignore what they lack.
+pub fn dark_titlebar(hwnd: isize) {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    // 20: dark title bar. 35: title bar colour (Windows 11), written as 0x00BBGGRR.
+    for (attribute, value) in [(20u32, 1u32), (35, 0x0020_1815)] {
+        unsafe { DwmSetWindowAttribute(hwnd as _, attribute as _, (&value as *const u32).cast(), 4) };
+    }
+}
+
 pub fn show(hwnd: isize, visible: bool) {
     unsafe {
         ShowWindow(hwnd as _, if visible { SW_SHOW } else { SW_HIDE });

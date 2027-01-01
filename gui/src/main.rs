@@ -2,6 +2,7 @@
 //! Window state and engine control. Drawing is in ui.rs.
 mod data;
 mod emby;
+mod kit;
 mod records;
 mod review;
 mod system;
@@ -45,6 +46,8 @@ struct Dashboard {
     categories: Vec<(bool, std::path::PathBuf)>,
     update: update::Status,
     only: Option<String>, resume: bool,
+    queue_filter: usize,
+    settings_tab: usize,
     opts: system::Options, alerts: Arc<AtomicBool>, tray: Option<TrayIcon>, hwnd: isize, autostart: bool, start_hidden: bool,
 }
 
@@ -84,6 +87,8 @@ impl Dashboard {
             let (url, key) = emby::load();
             self.fields.extend([url, key, emby::read_key("TMDb")]);
             self.selected = 0;
+            self.settings_tab = 1;
+            self.tools = data::tools();
             self.cursor = usize::MAX;
             self.emby_status.lock().unwrap().clear();
         }
@@ -410,6 +415,7 @@ fn main() {
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         cx.open_window(options, |window, cx| {
             let hwnd = system::hwnd(window);
+            system::dark_titlebar(hwnd);
             let view = cx.new(|cx: &mut Context<Dashboard>| {
                 cx.spawn(async move |this, cx| loop {
                     cx.background_executor().timer(Duration::from_millis(300)).await;
@@ -458,6 +464,8 @@ fn main() {
                     categories: Vec::new(),
                     update: Arc::default(),
                     only: None, resume: false,
+                    queue_filter: 0,
+                    settings_tab: 1,
                     opts, alerts: Arc::new(AtomicBool::new(opts.notify)), tray: if opts.tray { system::tray() } else { None },
                     hwnd, autostart: system::autostart(), start_hidden: std::env::args().any(|a| a == "--tray"),
                 };

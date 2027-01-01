@@ -1,32 +1,34 @@
 //! Sidebar and screens.
 use super::{data::LABELS, records, textbox, update::{self, Update}, review::Card, Ask, Dashboard, Mode, Page};
-use gpui::{div, img, prelude::*, px, relative, rgb, AnyElement, Context, Div, FontWeight, Stateful, Window};
+use gpui::{div, img, prelude::*, px, relative, rgb, Animation, AnimationExt, AnyElement, Context, Div, FontWeight, Stateful, Window};
+use std::time::Duration;
 
-const BG: u32 = 0x313338;
-const SIDE: u32 = 0x2b2d31;
-const DEEP: u32 = 0x1e1f22;
-const CARD: u32 = 0x2b2d31;
-const BLUE: u32 = 0x5865f2;
-const GREY: u32 = 0x4e5058;
-const CYAN: u32 = 0x949cf7;
-const MUTED: u32 = 0x949ba4;
-const HOVER: u32 = 0x35373c;
-const ACTIVE: u32 = 0x404249;
-const GREEN: u32 = 0x23a55a;
-const YELLOW: u32 = 0xf0b232;
-const RED: u32 = 0xda373c;
+use super::kit::{self, *};
 
 type Cx<'a> = Context<'a, Dashboard>;
 
 fn button(id: &'static str, label: &'static str, color: u32, cx: &mut Cx, action: impl Fn(&mut Dashboard) + 'static) -> Stateful<Div> {
-    div().id(id).px_4().py_2().rounded_md().bg(rgb(color)).cursor_pointer().text_sm().font_weight(FontWeight::MEDIUM)
+    div().id(id).h(px(32.)).px_3().flex().items_center().justify_center().rounded_md().bg(rgb(color)).border_1()
+        .border_color(rgb(if color == GREY { 0x363b47 } else { color })).cursor_pointer().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
         .hover(|s| s.opacity(0.85)).child(label)
         .on_click(cx.listener(move |this, _, _, cx| { action(this); cx.notify(); }))
 }
 
+/// A labelled on/off switch.
+fn switch(id: &'static str, label: &'static str, detail: &'static str, on: bool, cx: &mut Cx, action: impl Fn(&mut Dashboard) + 'static) -> Stateful<Div> {
+    let knob = div().w(px(16.)).h(px(16.)).rounded_full().bg(rgb(0xffffff));
+    let track = div().w(px(36.)).h(px(20.)).p(px(2.)).flex().flex_shrink_0().rounded_full().bg(rgb(if on { BLUE } else { 0x3a3f4b }));
+    let track = if on { track.justify_end() } else { track.justify_start() };
+    div().id(id).flex().items_center().gap_4().py_2().rounded_md().cursor_pointer()
+        .hover(|s| s.bg(rgb(HOVER)))
+        .child(div().flex_1().min_w_0().flex().flex_col().child(label).child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(detail)))
+        .child(track.child(knob))
+        .on_click(cx.listener(move |this, _, _, cx| { action(this); cx.notify(); }))
+}
+
 fn card(title: &'static str, value: String) -> Div {
-    div().flex().flex_col().p_4().gap_1().min_w(px(160.)).rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(DEEP))
-        .child(div().text_sm().text_color(rgb(MUTED)).child(title))
+    div().flex().flex_col().p_4().gap_1().min_w(px(160.)).rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(LINE))
+        .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(title))
         .child(div().text_2xl().font_weight(FontWeight::BOLD).child(value))
 }
 
@@ -42,7 +44,7 @@ fn plain(line: String) -> String {
 }
 
 fn rows(lines: Vec<String>, empty: &'static str) -> Div {
-    let list = div().p_2().rounded_lg().bg(rgb(CARD)).text_sm();
+    let list = div().p_1().rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(LINE)).text_size(px(13.));
     if lines.is_empty() { return list.p_4().text_color(rgb(MUTED)).child(empty); }
     list.children(lines.into_iter().filter(|l| !l.starts_with('@')).map(|line| {
         // The dot shows the outcome at a glance.
@@ -83,7 +85,8 @@ impl Dashboard {
         let watching = self.mode == Mode::Watch;
         let episodes: usize = lib.series.iter().map(|s| s.episodes).sum();
         let moved = self.history.iter().filter(|l| l.contains("| moved |")).count();
-        let hero = div().flex().flex_wrap().items_center().gap_4().p_6().rounded_lg().bg(rgb(CARD))
+        let hero = div().flex().flex_wrap().items_center().gap_4().p_6().rounded_xl().bg(rgb(CARD)).border_1()
+            .border_color(rgb(if watching { 0x1f5c3d } else { LINE })).shadow_lg()
             .child(div().w(px(14.)).h(px(14.)).rounded_full().bg(rgb(if watching { GREEN } else { GREY })))
             .child(div().flex_1().min_w(px(240.)).flex().flex_col().gap_1()
                 .child(div().text_2xl().font_weight(FontWeight::BOLD).child(if watching { "Watching for downloads" } else { "Monitoring is off" }))
@@ -125,18 +128,19 @@ impl Dashboard {
         // The API key is never drawn.
         let mask = i >= 6;
         let shown = if active { textbox::shown(&value, self.cursor, mask) } else if mask { "*".repeat(value.chars().count()) } else { value };
-        let mut row = div().flex().flex_col().gap_1().child(LABELS[i]).child(
-            div().id(("field", i)).px_3().py_2().rounded_md().bg(rgb(DEEP)).border_1()
-                .border_color(rgb(if active { CYAN } else { GREY })).child(shown)
+        let mut input = div().flex().gap_2().items_center().child(
+            div().id(("field", i)).flex_1().min_w_0().h(px(32.)).px_3().flex().items_center().overflow_hidden().whitespace_nowrap()
+                .rounded_md().bg(rgb(DEEP)).border_1().border_color(rgb(if active { CYAN } else { LINE })).child(shown)
                 .on_click(cx.listener(move |this, _, _, cx| { this.selected = i; this.cursor = usize::MAX; cx.notify(); })),
         );
         if i < 4 {
-            row = row.child(wrap().child(
-                div().id(("browse", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child("Browse...")
+            input = input.child(
+                div().id(("browse", i)).h(px(32.)).px_3().flex().items_center().flex_shrink_0().rounded_md().bg(rgb(GREY)).border_1()
+                    .border_color(rgb(LINE)).cursor_pointer().text_size(px(13.)).hover(|s| s.bg(rgb(HOVER))).child("Browse...")
                     .on_click(cx.listener(move |this, _, _, cx| this.browse(i, cx))),
-            ));
+            );
         }
-        row
+        div().flex().flex_col().gap_1().child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(LABELS[i])).child(input)
     }
 
     fn setup(&self, window: &mut Window, cx: &mut Cx) -> Div {
@@ -227,26 +231,54 @@ impl Dashboard {
     }
 
     fn queue_page(&self, cx: &mut Cx) -> Div {
-        div().flex().flex_col().gap_3()
-            .child(wrap().child(button("q-refresh", "Refresh", GREY, cx, |this| this.refresh()))
-                .child(div().text_color(rgb(MUTED)).child("Files waiting in Incoming. Pause and Cancel stop monitoring from moving a file.")))
-            .children(self.queue.iter().enumerate().map(|(i, (status, path, detail))| {
-                let shown_path = path.clone();
-                let act = |id: &'static str, label: &'static str, command: &'static str, cx: &mut Cx| {
-                    div().id((id, i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| { this.queue_action(command, i); cx.notify(); }))
-                };
-                let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
-                div().flex().flex_wrap().gap_3().items_center().p_3().rounded_lg().bg(rgb(CARD))
-                    .child(div().flex_1().min_w(px(220.)).flex().flex_col().child(name)
-                        .child(div().text_sm().text_color(rgb(MUTED)).child(if detail.is_empty() { path.clone() } else { format!("{detail} · {path}") })))
-                    .child(div().id(("q-open", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().text_sm().child("Open folder")
-                        .on_click(cx.listener(move |_, _, _, _| super::system::reveal(&shown_path))))
-                    .child(div().text_color(rgb(MUTED)).child(status.clone()))
-                    .child(act("pause", "Pause", "--pause", cx))
-                    .child(act("cancel", "Cancel", "--cancel", cx))
-                    .child(act("retry", "Retry / resume", "--retry", cx))
-            }).collect::<Vec<_>>())
+        const TABS: [(&str, &[&str]); 5] = [("All", &[]), ("Waiting", &["waiting", "retry"]), ("Needs review", &["review"]),
+            ("Failed", &["failed"]), ("Paused", &["paused", "cancelled"])];
+        let matches = |tab: usize, status: &str| TABS[tab].1.is_empty() || TABS[tab].1.contains(&status);
+        let mut tabs = div().flex().flex_wrap().items_center().gap_1();
+        for (t, (label, _)) in TABS.iter().enumerate() {
+            let count = self.queue.iter().filter(|(status, _, _)| matches(t, status)).count();
+            let on = self.queue_filter == t;
+            tabs = tabs.child(div().id(("tab", t)).h(px(28.)).px_3().flex().items_center().rounded_md().cursor_pointer().text_size(px(13.))
+                .bg(rgb(if on { ACTIVE } else { BG })).text_color(rgb(if on { 0xffffff } else { MUTED })).hover(|s| s.bg(rgb(HOVER)))
+                .child(format!("{label}  {count}"))
+                .on_click(cx.listener(move |this, _, _, cx| { this.queue_filter = t; cx.notify(); })));
+        }
+        tabs = tabs.child(div().flex_1()).child(kit::icon_button("q-refresh", "\u{E72C}", "Refresh")
+            .on_click(cx.listener(|this, _, _, cx| { this.refresh(); cx.notify(); })));
+
+        let head = div().flex().gap_3().px_3().h(px(32.)).items_center().text_size(px(12.)).text_color(rgb(MUTED)).border_b_1().border_color(rgb(LINE))
+            .child(div().flex_1().child("File")).child(div().w(px(110.)).child("Status")).child(div().w(px(160.)).child("Actions"));
+        let rows = self.queue.iter().enumerate().filter(|(_, (status, _, _))| matches(self.queue_filter, status)).map(|(i, (status, path, detail))| {
+            let act = |id: &'static str, glyph: &'static str, label: &'static str, command: &'static str, cx: &mut Cx| {
+                kit::icon_button((id, i), glyph, label)
+                    .on_click(cx.listener(move |this, _, _, cx| { this.queue_action(command, i); cx.notify(); }))
+            };
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
+            let color = match status.as_str() { "review" => YELLOW, "failed" => RED, "paused" | "cancelled" => MUTED, _ => CYAN };
+            let word = match status.as_str() { "review" => "Needs review", "failed" => "Failed", "paused" => "Paused",
+                "cancelled" => "Cancelled", "retry" => "Retrying", _ => "Waiting" };
+            let (open, review) = (path.clone(), path.clone());
+            let full = if status == "failed" { format!("{path}\n{detail}") } else { path.clone() };
+            let resume = status == "paused" || status == "cancelled" || status == "failed";
+            div().flex().items_center().gap_3().px_3().h(px(44.)).border_b_1().border_color(rgb(LINE)).text_size(px(13.))
+                .hover(|s| s.bg(rgb(HOVER)))
+                .child(div().id(("q-name", i)).flex_1().min_w_0().tooltip(kit::tip(full)).child(kit::one_line(name)))
+                .child(div().w(px(110.)).child(kit::pill(word, color)))
+                .child(div().w(px(160.)).flex().gap_1()
+                    .child(kit::icon_button(("q-review", i), "\u{E890}", "Review this file")
+                        .on_click(cx.listener(move |this, _, _, cx| { this.review_one(review.clone()); cx.notify(); })))
+                    .child(kit::icon_button(("q-open", i), "\u{E838}", "Show in Explorer")
+                        .on_click(cx.listener(move |_, _, _, _| super::system::reveal(&open))))
+                    .child(if resume { act("q-retry", "\u{E768}", "Retry or resume", "--retry", cx) } else { act("q-pause", "\u{E769}", "Pause", "--pause", cx) })
+                    .child(act("q-cancel", "\u{E711}", "Cancel", "--cancel", cx)))
+        }).collect::<Vec<_>>();
+        let table = div().flex().flex_col().rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(LINE));
+        let table = if rows.is_empty() {
+            table.child(kit::empty_state("Nothing here", "Files appear once monitoring has seen them in Incoming."))
+        } else {
+            table.child(head).children(rows)
+        };
+        div().flex().flex_col().gap_3().child(tabs).child(table)
     }
 
     fn review_card(&self, card: Card, cx: &mut Cx) -> Div {
@@ -308,20 +340,40 @@ impl Dashboard {
         };
         // Typing filters the list. Lines are "age | state | name -> destination".
         let wanted = self.query.to_lowercase();
-        let found = self.history.iter().filter(|l| l.to_lowercase().contains(&wanted)).take(100).enumerate().map(|(i, line)| {
-            let to = line.split_once(" -> ").map(|(_, to)| to.to_string()).unwrap_or_default();
-            div().flex().items_center().gap_3().p_3().rounded_lg().bg(rgb(CARD)).text_sm()
-                .child(div().flex_1().min_w_0().child(line.clone()))
-                .child(div().id(("reveal", i)).px_3().py_1().rounded_md().bg(rgb(GREY)).cursor_pointer().child("Open folder")
-                    .on_click(cx.listener(move |_, _, _, _| super::system::reveal(&to))))
+        let found = self.history.iter().filter(|l| l.to_lowercase().contains(&wanted)).take(100).enumerate().filter_map(|(i, line)| {
+            let mut part = line.splitn(3, " | ");
+            let (age, state, files) = (part.next()?, part.next()?, part.next()?);
+            let (name, to) = files.split_once(" -> ")?;
+            let folder = std::path::Path::new(to).parent().map(|p| p.display().to_string()).unwrap_or_default();
+            let (open, copy, full) = (to.to_string(), to.to_string(), format!("{name}\n{to}"));
+            let color = match state { "moved" => GREEN, "undone" => MUTED, _ => YELLOW };
+            Some(div().flex().items_center().gap_3().px_3().h(px(52.)).border_b_1().border_color(rgb(LINE)).hover(|s| s.bg(rgb(HOVER)))
+                .child(div().id(("h-name", i)).flex_1().min_w_0().flex().flex_col().tooltip(kit::tip(full))
+                    .child(kit::one_line(name.to_string()).text_size(px(13.)))
+                    .child(kit::one_line(format!("\u{2192} {folder}")).text_size(px(12.)).text_color(rgb(MUTED))))
+                .child(div().w(px(130.)).child(kit::pill(state, color)))
+                .child(div().w(px(80.)).text_size(px(12.)).text_color(rgb(MUTED)).child(age.to_string()))
+                .child(kit::icon_button(("h-open", i), "\u{E838}", "Show destination")
+                    .on_click(cx.listener(move |_, _, _, _| super::system::reveal(&open))))
+                .child(kit::icon_button(("h-copy", i), "\u{E8C8}", "Copy destination path")
+                    .on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()))))))
         }).collect::<Vec<_>>();
         let problems = self.problems.clone();
+        let table = div().flex().flex_col().rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(LINE));
+        let table = if found.is_empty() {
+            table.child(kit::empty_state("No matching moves", "Moves appear here once MediaFlow has filed something."))
+        } else {
+            table.children(found)
+        };
+        let warning = if self.confirm_undo { "The last run's files will go back to Incoming, and monitoring stops." } else { "" };
         div().flex().flex_col().gap_3()
-            .child(wrap().child(undo).child(div().text_color(rgb(MUTED)).child("Undo also stops monitoring.")))
-            .child(div().px_3().py_2().rounded_md().bg(rgb(DEEP)).border_1().border_color(rgb(CYAN))
-                .child(format!("Search: {}", textbox::shown(&self.query, self.cursor, false))))
-            .children(found.is_empty().then(|| div().text_color(rgb(MUTED)).child("Nothing to show.")))
-            .children(found)
+            .child(div().flex().gap_3().items_center()
+                .child(div().flex_1().h(px(32.)).px_3().flex().items_center().gap_2().rounded_md().bg(rgb(DEEP)).border_1().border_color(rgb(LINE))
+                    .child(div().font_family("Segoe MDL2 Assets").text_color(rgb(MUTED)).child("\u{E721}"))
+                    .child(if self.query.is_empty() { "Type to search".to_string() } else { textbox::shown(&self.query, self.cursor, false) }))
+                .child(undo))
+            .child(div().text_size(px(12.)).text_color(rgb(YELLOW)).child(warning))
+            .child(table)
             .children((!problems.is_empty()).then(|| div().font_weight(FontWeight::BOLD).child("Recent problems")))
             .children((!problems.is_empty()).then(|| rows(problems.clone(), "")))
     }
@@ -411,46 +463,85 @@ impl Dashboard {
 
     fn settings(&self, window: &mut Window, cx: &mut Cx) -> Div {
         window.focus(&self.focus);
-        let mut form = div().flex().flex_col().gap_2();
-        for i in 0..self.fields.len() { form = form.child(self.field(i, cx)); }
-        form = form.child(self.categories_panel(cx));
-        form = form.child(self.update_row(cx));
-        let tray = if self.opts.tray { "System tray icon: ON" } else { "System tray icon: OFF" };
-        let notify = if self.opts.notify { "Notifications: ON" } else { "Notifications: OFF" };
-        let start = if self.autostart { "Start with Windows: ON" } else { "Start with Windows: OFF" };
-        let log = if self.opts.log_all { "Log: everything" } else { "Log: events only" };
-        let sure = match self.opts.sure { 50 => "Preselect at: 50%", 80 => "Preselect at: 80%", 95 => "Preselect at: 95%", _ => "Preselect: never" };
-        let emby = self.emby_status.lock().unwrap().clone();
-        form.child(wrap()
-            .child(button("save", "Save folders", BLUE, cx, |this| this.save()))
-            .child(button("emby-save", "Save keys and Emby", GREY, cx, |this| this.save_emby(false)))
-            .child(button("emby-test", "Test Emby connection", GREY, cx, |this| this.save_emby(true)))
-            .child(self.message.clone())
-            .child(emby))
-            .child(wrap().mt_4()
-                .child(button("t-tray", tray, GREY, cx, |this| this.toggle_tray()))
-                .child(button("t-notify", notify, GREY, cx, |this| this.toggle_notify()))
-                .child(button("t-start", start, GREY, cx, |this| this.toggle_autostart()))
-                .child(button("t-log", log, GREY, cx, |this| this.toggle_log()))
-                .child(button("t-sure", sure, GREY, cx, |this| this.cycle_sure()))
-                .child(button("t-rename", if self.opts.rename { "Tidy file names: ON" } else { "Tidy file names: OFF" }, GREY, cx, |this| this.toggle_rename())))
-            .child(div().text_sm().text_color(rgb(MUTED)).child("Switches apply at once. Start with Windows opens in the tray and starts monitoring."))
+        const TABS: [(&str, &str, &[usize]); 9] = [
+            ("General", "Version and updates.", &[]),
+            ("Folders & Libraries", "Where downloads arrive and where they are filed.", &[0, 1, 2, 3]),
+            ("Media Recognition", "How long to wait, how to name files and when to preselect a category.", &[4]),
+            ("Archive Handling", "ZIP, RAR and 7z files are opened with 7-Zip.", &[]),
+            ("Emby Integration", "Optional. Asks Emby to scan after files move.", &[5, 6]),
+            ("Metadata Services", "TVmaze needs no key. A TMDb key adds more matches.", &[7]),
+            ("Notifications", "What Windows tells you while monitoring.", &[]),
+            ("Startup & Background", "How MediaFlow starts and what closing the window does.", &[]),
+            ("Advanced", "Diagnostics.", &[]),
+        ];
+        let tab = self.settings_tab.min(TABS.len() - 1);
+        let mut nav = div().flex().flex_col().gap_1().w(px(180.)).flex_shrink_0();
+        for (t, (label, _, fields)) in TABS.iter().enumerate() {
+            // Only a field on the visible page can receive typing.
+            let first = fields.first().copied().unwrap_or(usize::MAX);
+            let on = t == tab;
+            nav = nav.child(div().id(("set", t)).h(px(30.)).px_3().flex().items_center().rounded_md().cursor_pointer().text_size(px(13.))
+                .bg(rgb(if on { ACTIVE } else { BG })).text_color(rgb(if on { 0xffffff } else { MUTED })).hover(|s| s.bg(rgb(HOVER)))
+                .child(*label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings_tab = t;
+                    this.selected = first;
+                    this.cursor = usize::MAX;
+                    this.message.clear();
+                    cx.notify();
+                })));
+        }
+        let (title, about, fields) = TABS[tab];
+        let mut panel = div().flex().flex_col().gap_3().p_4().rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(LINE))
+            .child(div().flex().flex_col().gap_1()
+                .child(div().font_weight(FontWeight::BOLD).child(title))
+                .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(about)));
+        for &i in fields { panel = panel.child(self.field(i, cx)); }
+        panel = match tab {
+            0 => panel.child(self.update_row(cx)),
+            1 => panel.child(wrap().child(button("save", "Save folders", BLUE, cx, |this| this.save()))),
+            2 => {
+                let sure = match self.opts.sure { 50 => "Preselect at: 50%", 80 => "Preselect at: 80%", 95 => "Preselect at: 95%", _ => "Preselect: never" };
+                panel.child(switch("t-rename", "Tidy file names", "Rename files as they are moved.", self.opts.rename, cx, |this| this.toggle_rename()))
+                    .child(wrap().child(button("t-sure", sure, GREY, cx, |this| this.cycle_sure()))
+                        .child(button("save", "Save waiting time", BLUE, cx, |this| this.save())))
+            }
+            3 => panel.child(kit::pill(if self.tools.0 { "7-Zip found" } else { "7-Zip not found: install it from 7-zip.org" }, if self.tools.0 { GREEN } else { YELLOW })),
+            4 => panel.child(wrap()
+                .child(button("emby-save", "Save", BLUE, cx, |this| this.save_emby(false)))
+                .child(button("emby-test", "Test connection", GREY, cx, |this| this.save_emby(true)))
+                .child(self.emby_status.lock().unwrap().clone())),
+            5 => panel.child(wrap().child(button("emby-save", "Save key", BLUE, cx, |this| this.save_emby(false)))),
+            6 => panel.child(switch("t-notify", "Notifications", "Tell me about moves and items that need me.", self.opts.notify, cx, |this| this.toggle_notify())),
+            7 => panel
+                .child(switch("t-tray", "System tray icon", "Closing the window keeps MediaFlow running.", self.opts.tray, cx, |this| this.toggle_tray()))
+                .child(switch("t-start", "Start with Windows", "Opens in the tray and starts monitoring.", self.autostart, cx, |this| this.toggle_autostart())),
+            _ => {
+                let log = if self.opts.log_all { "Log: everything" } else { "Log: events only" };
+                panel.child(wrap().child(button("t-log", log, GREY, cx, |this| this.toggle_log())))
+            }
+        };
+        let mut content = div().flex_1().min_w_0().flex().flex_col().gap_3().child(panel);
+        if tab == 1 { content = content.child(self.categories_panel(cx)); }
+        div().flex().gap_4().items_start().child(nav).child(content.child(self.message.clone()))
     }
 }
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let asking = self.question().0 != Ask::Nothing;
-        let mut side = div().flex().flex_col().gap_1().w(px(232.)).h_full().flex_shrink_0().bg(rgb(SIDE))
-            .child(div().h(px(48.)).flex().items_center().px_4().border_b_1().border_color(rgb(DEEP))
-                .font_weight(FontWeight::BOLD).child("MediaFlow"));
+        let mut side = div().flex().flex_col().gap_1().w(px(220.)).h_full().flex_shrink_0().bg(rgb(SIDE)).border_r_1().border_color(rgb(LINE))
+            .child(div().h(px(52.)).flex().items_center().gap_2().px_4().font_weight(FontWeight::BOLD)
+                .child(div().w(px(22.)).h(px(22.)).rounded_md().bg(rgb(BLUE)).flex().items_center().justify_center()
+                    .font_family("Segoe MDL2 Assets").text_size(px(10.)).text_color(rgb(0xffffff)).child("\u{E768}"))
+                .child("MediaFlow"));
         for (page, label, group) in [(Page::Home, "Home", "OVERVIEW"), (Page::Activity, "Activity", ""), (Page::Queue, "Queue", ""), (Page::History, "History", ""),
             (Page::Libraries, "Libraries", "MEDIA"), (Page::Settings, "Settings", "APP"), (Page::Setup, "Setup", "")] {
             if !group.is_empty() {
                 side = side.child(div().px_4().pt_4().pb_1().text_xs().font_weight(FontWeight::BOLD).text_color(rgb(MUTED)).child(group));
             }
             let active = self.page == page;
-            let mut item = div().id(label).mx_2().px_2().py_1().flex().items_center().gap_2().rounded_md().cursor_pointer()
+            let mut item = div().id(label).mx_2().px_2().h(px(30.)).text_size(px(13.)).flex().items_center().gap_2().rounded_md().cursor_pointer()
                 .text_color(rgb(if active { 0xffffff } else { MUTED }))
                 .hover(|s| s.bg(rgb(HOVER)))
                 .child(div().w(px(20.)).font_family("Segoe MDL2 Assets").text_color(rgb(MUTED)).child(icon(page)))
@@ -471,7 +562,7 @@ impl Render for Dashboard {
         };
         // Status panel pinned to the bottom of the sidebar.
         side = side.child(div().flex_1()).child(
-            div().flex().items_center().gap_2().p_3().bg(rgb(0x232428))
+            div().flex().items_center().gap_2().p_3().border_t_1().border_color(rgb(LINE))
                 .child(div().w(px(10.)).h(px(10.)).rounded_full().bg(rgb(if watching { GREEN } else { GREY })))
                 .child(div().flex_1().text_sm().child(status))
                 .child(button("side-watch", if watching { "Stop" } else { "Start" }, if watching { GREY } else { BLUE }, cx, |this| this.toggle_watch())),
@@ -488,15 +579,29 @@ impl Render for Dashboard {
             Page::Settings => ("Settings", self.settings(window, cx).into_any_element()),
         };
 
+        let subtitle = match self.page {
+            Page::Home => "Your library at a glance",
+            Page::Activity => "Preview, review and follow what is happening",
+            Page::Queue => "Files waiting in Incoming",
+            Page::History => "Every move, with undo",
+            Page::Libraries => "What MediaFlow knows about your folders",
+            Page::Settings => "Folders, services and behaviour",
+            Page::Setup => "First-run checks",
+        };
+
         div()
             .track_focus(&self.focus).on_key_down(cx.listener(Self::key))
-            .size_full().flex().bg(rgb(BG)).text_color(rgb(0xdbdee1)).font_family("Segoe UI")
+            .size_full().flex().bg(rgb(BG)).text_color(rgb(0xe3e6ec)).text_size(px(14.)).font_family("Segoe UI")
             .child(side)
             .child(
                 div().flex_1().min_w_0().min_h_0().h_full().flex().flex_col()
-                    .child(div().h(px(48.)).flex_shrink_0().flex().items_center().px_6().border_b_1().border_color(rgb(DEEP))
-                        .font_weight(FontWeight::BOLD).child(title))
-                    .child(div().id(title).flex_1().min_h_0().overflow_y_scroll().p_6().child(body)),
+                    .child(div().h(px(52.)).flex_shrink_0().flex().items_center().gap_3().px_6().border_b_1().border_color(rgb(LINE))
+                        .child(div().font_weight(FontWeight::BOLD).child(title))
+                        .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(subtitle)))
+                    .child(div().id(title).flex_1().min_h_0().overflow_y_scroll().p_6()
+                        // Each screen fades in when it is opened.
+                        .child(div().w_full().max_w(px(920.)).mx_auto().child(body)
+                            .with_animation(title, Animation::new(Duration::from_millis(160)), |el, t| el.opacity(t)))),
             )
     }
 }

@@ -22,6 +22,11 @@ fn rename_on() -> bool {
         .map_or(false, |t| t.contains("rename=on"))
 }
 
+/// Tells the window which step is running: 0 checking, 1 looking up, 3 moving.
+fn stage(step: u8, text: &str) {
+    if std::env::var_os("MEDIAFLOW_EVENTS").is_some() { println!("@stage\t{step}\t{text}"); }
+}
+
 /// A structured record for the window, on its own line.
 fn event(kind: &str, path: &Path, detail: &str) {
     if std::env::var_os("MEDIAFLOW_EVENTS").is_some() { println!("@event\t{kind}\t{}\t{detail}", path.display()); }
@@ -78,6 +83,7 @@ impl App {
     /// Plans one file and, with --apply, moves it after confirmation. True if moved.
     fn handle(&self, path: &Path, staged: bool) -> io::Result<bool> {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        stage(0, "Checking your libraries");
         let m = parse(&name);
         let key = format!("{} {}", normalize(&m.title), m.year.map_or(String::new(), |y| y.to_string()));
         let season = match m.kind { Kind::Episode { season, .. } => Some(season), _ => None };
@@ -101,7 +107,9 @@ impl App {
                     libs.turkish.display(), libs.other.display());
                 for (i, folder) in libs.more_series.iter().enumerate() { println!("@category\t{}\t{}", i + 1, folder.display()); }
             }
+            stage(1, "Looking up the series online");
             let (lines, online) = metadata::report(&m.title);
+            stage(1, "Reading the audio language");
             for line in lines { println!("{line}"); }
             let rules = std::env::var_os("APPDATA")
                 .and_then(|d| fs::read_to_string(PathBuf::from(d).join("MediaFlow").join("rules.txt")).ok()).unwrap_or_default();

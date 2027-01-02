@@ -107,7 +107,7 @@ pub fn load_history() -> Vec<String> {
             let Some((from, to)) = line.split_once('\t') else { continue };
             let name = Path::new(from).file_name().unwrap_or_default().to_string_lossy();
             let state = if undone { "undone" } else if Path::new(to).exists() { "moved" } else { "not at destination" };
-            lines.push(format!("{age} | {state} | {name} -> {to}"));
+            lines.push(format!("{age} | {state} | {name} -> {to} | {from}"));
         }
     }
     lines

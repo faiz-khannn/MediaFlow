@@ -49,6 +49,7 @@ pub fn list(archive: &Path, password: &str) -> io::Result<Vec<String>> {
 
 pub fn extract(archive: &Path, to: &Path, password: &str) -> io::Result<()> {
     std::fs::create_dir_all(to)?;
+    if std::env::var_os("MEDIAFLOW_EVENTS").is_some() { println!("@stage\t3\tExtracting the archive"); }
     run(&["x", "-y"], password, archive, Some(to)).map(|_| ())
 }
 

@@ -70,6 +70,7 @@ pub fn apply(from: &Path, to: &Path, journal: &Path) -> io::Result<()> {
     let mut log = OpenOptions::new().create(true).append(true).open(journal)?;
     writeln!(log, "{a}\t{b}")?;
     log.sync_all()?;
+    if std::env::var_os("MEDIAFLOW_EVENTS").is_some() { println!("@stage\t3\tMoving the file"); }
     let done = rename_new(from, to);
     // Moves into MediaFlow's own folder are housekeeping, so they are not reported.
     if std::env::var_os("MEDIAFLOW_EVENTS").is_some() && !to.components().any(|c| c.as_os_str() == ".mediaflow") {

@@ -1,8 +1,11 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+﻿#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Window state and engine control. Drawing is in ui.rs.
 mod data;
+mod dialog;
 mod emby;
+mod feed;
 mod kit;
+mod progress;
 mod records;
 mod review;
 mod system;
@@ -48,6 +51,9 @@ struct Dashboard {
     only: Option<String>, resume: bool,
     queue_filter: usize,
     settings_tab: usize,
+    lib_filter: usize, lib_sort: bool, setup_step: usize,
+    hist_filter: usize, toast: Option<(String, Instant)>, last_message: String,
+    confirm: Option<dialog::Confirm>,
     opts: system::Options, alerts: Arc<AtomicBool>, tray: Option<TrayIcon>, hwnd: isize, autostart: bool, start_hidden: bool,
 }
 
@@ -77,9 +83,11 @@ impl Dashboard {
     fn goto(&mut self, page: Page) {
         self.page = page;
         self.confirm_undo = false;
+        self.confirm = None;
         self.message.clear();
         self.cursor = usize::MAX;
         self.expanded = None;
+        self.query.clear();
         self.categories = data::load_categories();
         if matches!(page, Page::Settings | Page::Setup) {
             if page == Page::Setup { self.tools = data::tools(); }
@@ -88,6 +96,7 @@ impl Dashboard {
             self.fields.extend([url, key, emby::read_key("TMDb")]);
             self.selected = 0;
             self.settings_tab = 1;
+            if page == Page::Setup { self.selected = usize::MAX; self.setup_step = 0; }
             self.tools = data::tools();
             self.cursor = usize::MAX;
             self.emby_status.lock().unwrap().clear();
@@ -112,7 +121,7 @@ impl Dashboard {
     }
 
     fn refresh(&mut self) {
-        if self.page == Page::Queue {
+        if matches!(self.page, Page::Queue | Page::Home) {
             // (status, path, detail)
             self.queue = Self::engine_output(&["--queue"]).lines().filter_map(|l| {
                 let mut part = l.split('\t');
@@ -191,7 +200,7 @@ impl Dashboard {
 
     /// Asks Emby to scan once moves have settled, or as soon as the engine exits.
     fn emby_tick(&mut self) {
-        if self.moved.swap(false, Ordering::Relaxed) { self.refresh_at = Some(Instant::now() + Duration::from_secs(30)); self.refresh(); }
+        if self.moved.swap(false, Ordering::Relaxed) { self.refresh_at = Some(Instant::now() + Duration::from_secs(30)); self.refresh(); self.toast = Some(("Files updated".into(), Instant::now())); }
         if self.refresh_at.map_or(false, |t| Instant::now() >= t || self.child.is_none()) {
             self.refresh_at = None;
             emby::refresh(self.emby_status.clone());
@@ -224,7 +233,7 @@ impl Dashboard {
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.page, Page::Settings | Page::Setup) {
             if let Some(field) = self.fields.get_mut(self.selected) { edit(field, &mut self.cursor, event, cx); }
-        } else if self.page == Page::History {
+        } else if matches!(self.page, Page::History | Page::Libraries) {
             edit(&mut self.query, &mut self.cursor, event, cx);
         } else if self.page == Page::Activity && self.question().0 == Ask::Category {
             edit(&mut self.folder, &mut self.cursor, event, cx);
@@ -325,6 +334,15 @@ impl Dashboard {
         self.log.lock().unwrap().splice(0..0, earlier);
     }
 
+    /// Short notices in the header that clear themselves after a few seconds.
+    fn toast_tick(&mut self) {
+        if self.message != self.last_message {
+            self.last_message = self.message.clone();
+            if !self.message.is_empty() { self.toast = Some((self.message.clone(), Instant::now())); }
+        }
+        if self.toast.as_ref().map_or(false, |(_, t)| t.elapsed() > Duration::from_secs(4)) { self.toast = None; }
+    }
+
     fn create_incoming(&mut self) {
         let folder = std::path::PathBuf::from(self.fields.first().cloned().unwrap_or_default());
         self.message = if !folder.is_absolute() { "Enter a full folder path first.".into() }
@@ -422,6 +440,7 @@ fn main() {
                     let alive = this.update(cx, |this, cx| {
                         this.tray_events(cx);
                         this.emby_tick();
+                        this.toast_tick();
                         // A verified installer is waiting: stop the engine, start it and leave.
                         let ready = match &*this.update.lock().unwrap() { update::Update::Ready(file) => Some(file.clone()), _ => None };
                         if let Some(installer) = ready {
@@ -466,6 +485,9 @@ fn main() {
                     only: None, resume: false,
                     queue_filter: 0,
                     settings_tab: 1,
+                    lib_filter: 0, lib_sort: false, setup_step: 0,
+                    hist_filter: 0, toast: None, last_message: String::new(),
+                    confirm: None,
                     opts, alerts: Arc::new(AtomicBool::new(opts.notify)), tray: if opts.tray { system::tray() } else { None },
                     hwnd, autostart: system::autostart(), start_hidden: std::env::args().any(|a| a == "--tray"),
                 };
